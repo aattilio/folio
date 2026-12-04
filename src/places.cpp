@@ -438,8 +438,11 @@ void Places::refreshPinned() {
     // The first successful write adopts the legacy GTK bookmarks without
     // changing the source. Keep all valid URI entries, including remote ones
     // used by shell plugins.
-    if (!QFileInfo::exists(bookmarksPath()))
-        writeBookmarks(bookmarks);
+    if (!QFileInfo::exists(bookmarksPath()) && !writeBookmarks(bookmarks)) {
+        const QString path = bookmarksPath();
+        QTimer::singleShot(0, this, [this, path] { emit failed(tr("Couldn't import pins to %1.").arg(path)); });
+        return;
+    }
     m_pinned = parseBookmarks(bookmarks, m_home, m_hidden);
 }
 

@@ -159,6 +159,30 @@ private slots:
         QCOMPARE(names(places), QStringList({"Go", "Omarchy", "Work", "work"}));
     }
 
+    void importingPinsReportsWhenFolioCannotSaveThem()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir().mkpath(home.filePath(".config/gtk-3.0")));
+        QFile legacy(home.filePath(".config/gtk-3.0/bookmarks"));
+        QVERIFY(legacy.open(QIODevice::WriteOnly));
+        legacy.write(QUrl::fromLocalFile(home.filePath("Projects")).toEncoded() + " Projects\n");
+        legacy.close();
+        QVERIFY(QDir().mkpath(home.filePath("Projects")));
+        QFile obstruction(home.filePath(".config/folio"));
+        QVERIFY(obstruction.open(QIODevice::WriteOnly));
+        obstruction.write("not a directory");
+        obstruction.close();
+
+        Places places(home.path());
+        QSignalSpy failed(&places, &Places::failed);
+        places.refresh();
+        QTRY_COMPARE(failed.count(), 1);
+        QVERIFY(failed.first().first().toString().contains("Couldn't import pins"));
+        QVERIFY(places.pinned().isEmpty());
+        QVERIFY(QFileInfo::exists(legacy.fileName()));
+    }
+
     void placesTellOnlyWhatChanged()
     {
         // The poll finds the same folders most times: the sidebar isn't
