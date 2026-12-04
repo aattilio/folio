@@ -112,6 +112,7 @@ private:
     QString m_home;
     bool m_realHome;
     QVariantList m_places, m_pinned, m_views, m_devices;
+    bool m_bookmarkImportFailureReported = false;
     // The names of home's folders left out of its section.
     QStringList m_hidden;
     QTimer m_poll;
