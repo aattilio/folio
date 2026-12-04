@@ -53,7 +53,7 @@ public:
     // Lets go of the drive at `path`: ejects it when it can be (so a stick
     // or card is safe to pull out), otherwise unmounts it. Off the UI
     // thread, through UDisks; `failed` says why when it can't.
-    Q_INVOKABLE void eject(const QString &path);
+    Q_INVOKABLE void eject(const QString &path, const QString &expectedIdentity);
     // Whatever shows a folder on the drive mounted at `root` leaves it,
     // before the drive is let go of or changed.
     Q_INVOKABLE void leave(const QString &root);

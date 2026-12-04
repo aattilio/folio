@@ -416,7 +416,9 @@ QVariantList Places::physicalDrives(const QList<Mount> &mounts) {
     QVariantList drives;
     QStringList seen;
     for (const Mount &m : mounts) {
-        // Btrfs subvolumes of the system disk share its device.
+        // Keep each mounted partition as a sidebar row. One UDisks drive
+        // may have several mounted partitions; repeated mount points for
+        // the same partition still collapse to one row.
         if (!isPhysicalMount(m.root, m.device, m.type) || seen.contains(m.device))
             continue;
         seen << m.device;
@@ -439,7 +441,7 @@ QList<Places::Mount> Places::readMounts() {
               [](const QStorageInfo &a, const QStorageInfo &b) { return a.rootPath().size() < b.rootPath().size(); });
     const QList<Disk> disks = Disks::instance()->list();
     for (const Disk &disk : disks) {
-        if (Disks::holdsSystem(disk) || disk.hintSystem || disk.device.isEmpty())
+        if (Disks::holdsSystem(disk) || disk.device.isEmpty())
             continue;
         for (const QStorageInfo &v : volumes) {
             const QString root = QDir::cleanPath(v.rootPath());
@@ -451,7 +453,9 @@ QList<Places::Mount> Places::readMounts() {
             // hold up the sidebar.
             if (!isPhysicalMount(root, disk.device, type) || !v.isValid() || !v.isReady())
                 continue;
-            Mount mount{root, disk.device, type, disk.label.isEmpty() ? Disks::name(disk) : disk.label};
+            const QString label = v.name().isEmpty() ? (disk.label.isEmpty() ? Disks::name(disk) : disk.label)
+                                                      : v.name();
+            Mount mount{root, QString::fromLocal8Bit(v.device()), type, label};
             mount.canEject = disk.canPowerOff || disk.ejectable;
             mount.canUnmount = !disk.filesystems.isEmpty();
             mount.identity = disk.identity;
@@ -462,7 +466,6 @@ QList<Places::Mount> Places::readMounts() {
             // free to speak of; it says nothing rather than "0 B free".
             mount.free = v.isReadOnly() ? -1 : v.bytesAvailable();
             mounts << mount;
-            break;
         }
     }
     return mounts;
@@ -501,14 +504,14 @@ void Places::leave(const QString &root) {
         QDir::setCurrent(m_home);
 }
 
-void Places::eject(const QString &path) {
+void Places::eject(const QString &path, const QString &expectedIdentity) {
     QVariantMap drive;
     for (const QVariant &d : m_devices)
         if (d.toMap().value("path").toString() == path)
             drive = d.toMap();
     const QString release = drive.value("release").toString();
     const QString identity = drive.value("identity").toString();
-    if (release.isEmpty() || identity.isEmpty() || m_releasingRoots.contains(path))
+    if (release.isEmpty() || identity.isEmpty() || identity != expectedIdentity || m_releasingRoots.contains(path))
         return;
     const QString name = drive.value("name").toString();
     const QStringList roots = drive.value("mounts").toStringList().isEmpty() ? QStringList{path}

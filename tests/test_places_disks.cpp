@@ -925,7 +925,7 @@ private slots:
 
     void placesListOnlyPhysicalDrives()
     {
-        const QList<Places::Mount> mounts{
+        QList<Places::Mount> mounts{
             {"/", "/dev/mapper/root", "btrfs", ""},
             {"/home", "/dev/mapper/root", "btrfs", ""},
             {"/.snapshots", "/dev/mapper/root", "btrfs", ""},
@@ -937,13 +937,18 @@ private slots:
             {"/mnt/archive", "/dev/sda1", "ext4", ""},
             {"/run/media/me/Photos", "/dev/sdb1", "exfat", "Photos"},
             {"/run/media/me/Photos/again", "/dev/sdb1", "exfat", "Photos"},
+            {"/run/media/me/Backup", "/dev/sdb2", "ext4", "Backup"},
             {"/run/user/1000/gvfs", "gvfsd-fuse", "fuse.gvfsd-fuse", ""},
         };
+        mounts[9].identity = mounts[10].identity = mounts[11].identity = "whole-usb-drive";
         const auto drives = Places::physicalDrives(mounts);
-        QCOMPARE(drives.size(), 2);
+        QCOMPARE(drives.size(), 3);
         QCOMPARE(drives.at(0).toMap().value("name").toString(), QString("archive"));
         QCOMPARE(drives.at(1).toMap().value("name").toString(), QString("Photos"));
         QCOMPARE(drives.at(1).toMap().value("path").toString(), QString("/run/media/me/Photos"));
+        QCOMPARE(drives.at(2).toMap().value("name").toString(), QString("Backup"));
+        QCOMPARE(drives.at(1).toMap().value("identity").toString(), QString("whole-usb-drive"));
+        QCOMPARE(drives.at(2).toMap().value("identity").toString(), QString("whole-usb-drive"));
     }
 
     void drivesSayHowTheyreLetGoOf()
