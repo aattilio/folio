@@ -1815,6 +1815,7 @@ private slots:
         const QString opened = files.filePath("opened.txt");
         write(opened, "open");
         const QString recent = FolderModel::recentFile();
+        QVERIFY(QDir().mkpath(QFileInfo(recent).absolutePath()));
         write(recent, "<xbel><bookmark href=\"" + QUrl::fromLocalFile(missing).toEncoded()
                       + "\" modified=\"2026-03-02T00:00:00Z\"/></xbel>");
 
