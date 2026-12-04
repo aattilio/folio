@@ -1805,6 +1805,19 @@ private slots:
         QCOMPARE(desktopFile.readAll(), desktopContents);
     }
 
+    void importingEmptyDesktopRecentsCreatesMarker()
+    {
+        QTemporaryDir data;
+        QVERIFY(data.isValid());
+        const auto restore = dataHomeAt(data.path());
+
+        QCOMPARE(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 0);
+        QFile recent(FolderModel::recentFile());
+        QVERIFY(recent.exists());
+        QVERIFY(recent.open(QIODevice::ReadOnly));
+        QVERIFY(recent.readAll().contains("<xbel"));
+    }
+
     void recordingRecentsKeepsUnavailableBookmarks()
     {
         QTemporaryDir data, files;

@@ -1227,6 +1227,21 @@ static bool importDesktopRecents(const QString &destination) {
     return output.commit();
 }
 
+static bool writeEmptyRecentFile(const QString &destination) {
+    QSaveFile output(destination);
+    output.setDirectWriteFallback(false);
+    if (!output.open(QIODevice::WriteOnly))
+        return false;
+    QXmlStreamWriter xml(&output);
+    xml.setAutoFormatting(true);
+    xml.writeStartDocument();
+    xml.writeStartElement(QStringLiteral("xbel"));
+    xml.writeAttribute(QStringLiteral("version"), QStringLiteral("1.0"));
+    xml.writeEndElement();
+    xml.writeEndDocument();
+    return !xml.hasError() && output.commit();
+}
+
 struct RecentBookmark {
     QString path;
     QDateTime when;
@@ -1282,6 +1297,8 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
                 + "/recently-used.xbel";
             if (QFileInfo::exists(desktopFile))
                 importDesktopRecents(xbel);
+            else
+                writeEmptyRecentFile(xbel);
         }
     }
     const QVector<RecentBookmark> bookmarks = readRecentBookmarks(xbel);
