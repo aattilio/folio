@@ -423,6 +423,8 @@ void Backend::open(const QString &path) {
     // belongs to.
     if (const QString problem = FileOps::openInDefaultApp(path); !problem.isEmpty())
         setMessage(problem);
+    else
+        FolderModel::recordRecent(path);
 }
 
 void Backend::goUp() {
@@ -611,6 +613,16 @@ void Backend::showNotice(const QString &notice) {
 
 void Backend::dismissMessage() {
     setMessage({});
+}
+
+void Backend::clearRecents() {
+    if (!FolderModel::clearRecent()) {
+        setMessage(tr("Couldn't clear Recents."));
+        return;
+    }
+    setMessage({});
+    if (path() == FolderModel::recentPath())
+        m_folder.reload();
 }
 
 QString Backend::takeSelection() {
