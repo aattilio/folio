@@ -316,9 +316,21 @@ void FolderModel::loadPath() {
             m_staleClear.start();
         }
     }
-    // Plugins' views have nothing to watch: their plugins are polled.
-    if (!isPluginView(m_path))
-        m_watcher.addPath(m_path == recentPath() ? recentFile() : m_path);
+    // Plugins' views have nothing to watch: their plugins are polled. Recents
+    // also watches its parent because its first listing may create the file,
+    // and QSaveFile replaces it by renaming a temporary file into place.
+    if (!isPluginView(m_path)) {
+        if (m_path == recentPath()) {
+            const QString file = recentFile();
+            const QString directory = QFileInfo(file).absolutePath();
+            QDir().mkpath(directory);
+            m_watcher.addPath(directory);
+            if (QFileInfo::exists(file))
+                m_watcher.addPath(file);
+        } else {
+            m_watcher.addPath(m_path);
+        }
+    }
     reload();
 }
 
@@ -1215,18 +1227,16 @@ static bool importDesktopRecents(const QString &destination) {
     return output.commit();
 }
 
-// Recents are stored in Folio's own XBEL file. On first use, existing
-// desktop history is imported without changing its source.
-QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool showHidden, int limit,
-                                                    const std::function<bool()> &stop) {
-    // Adopt the desktop's existing history once, then keep Folio's history
-    // independent. The source remains untouched for other applications.
-    if (xbel == recentFile() && !QFileInfo::exists(xbel)) {
-        QDir().mkpath(QFileInfo(xbel).absolutePath());
-        importDesktopRecents(xbel);
-    }
-    struct Used { QString path; QDateTime when; };
-    QVector<Used> used;
+struct RecentBookmark {
+    QString path;
+    QDateTime when;
+};
+
+// Reading saved bookmarks does not stat their paths. recordRecent() uses
+// this on the UI thread, where checking an old network or unplugged drive can
+// block a successful local open or silently discard its history.
+static QVector<RecentBookmark> readRecentBookmarks(const QString &xbel) {
+    QVector<RecentBookmark> bookmarks;
     QFile file(xbel);
     if (file.open(QIODevice::ReadOnly)) {
         QXmlStreamReader xml(&file);
@@ -1246,24 +1256,47 @@ QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool sh
                     const QByteArray raw = QByteArray::fromPercentEncoding(url.path(QUrl::FullyEncoded).toLatin1());
                     if ((host.isEmpty() || host.compare(QLatin1String("localhost"), Qt::CaseInsensitive) == 0)
                         && path.startsWith(QLatin1Char('/')) && !raw.contains('\0') && QFile::encodeName(path) == raw)
-                        used.push_back({path, when});
+                        bookmarks.push_back({path, when});
                 }
             }
         }
     }
-    std::stable_sort(used.begin(), used.end(), [](const Used &a, const Used &b) { return a.when > b.when; });
+    std::stable_sort(bookmarks.begin(), bookmarks.end(), [](const RecentBookmark &a, const RecentBookmark &b) {
+        return a.when > b.when;
+    });
+    return bookmarks;
+}
+
+// Recents are stored in Folio's own XBEL file. On first use, existing
+// desktop history is imported without changing its source.
+QVector<FolderModel::Entry> FolderModel::listRecent(const QString &xbel, bool showHidden, int limit,
+                                                    const std::function<bool()> &stop) {
+    // Adopt the desktop's existing history once, then keep Folio's history
+    // independent. The source remains untouched for other applications.
+    if (xbel == recentFile() && !QFileInfo::exists(xbel)) {
+        QDir().mkpath(QFileInfo(xbel).absolutePath());
+        QLockFile lock(xbel + ".lock");
+        lock.setStaleLockTime(30000);
+        if (lock.tryLock(1000) && !QFileInfo::exists(xbel)) {
+            const QString desktopFile = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                + "/recently-used.xbel";
+            if (QFileInfo::exists(desktopFile))
+                importDesktopRecents(xbel);
+        }
+    }
+    const QVector<RecentBookmark> bookmarks = readRecentBookmarks(xbel);
 
     QVector<Entry> entries;
     QStringList seen;
     QMimeDatabase mimes;
-    for (const Used &u : used) {
+    for (const RecentBookmark &bookmark : bookmarks) {
         // Each check can wait on a slow drive, so leaving Recents stops it.
         if (stop && stop())
             break;
-        const QFileInfo info(u.path);
-        if (seen.contains(u.path) || !info.exists() || (!showHidden && info.fileName().startsWith('.')))
+        const QFileInfo info(bookmark.path);
+        if (seen.contains(bookmark.path) || !info.exists() || (!showHidden && info.fileName().startsWith('.')))
             continue;
-        seen << u.path;
+        seen << bookmark.path;
         entries.push_back(entryFor(info, mimes));
         if (entries.size() == limit)
             break;
@@ -1312,11 +1345,11 @@ bool FolderModel::recordRecent(const QString &path) {
         if (QFileInfo::exists(desktopFile) && !importDesktopRecents(filePath))
             return false;
     }
-    QVector<Entry> existing = listRecent(filePath, true, 200);
+    const QVector<RecentBookmark> existing = readRecentBookmarks(filePath);
     QStringList paths{info.absoluteFilePath()};
-    for (const Entry &entry : existing)
-        if (entry.path != paths.first() && paths.size() < 200)
-            paths << entry.path;
+    for (const RecentBookmark &bookmark : existing)
+        if (bookmark.path != paths.first() && paths.size() < 200)
+            paths << bookmark.path;
 
     QSaveFile file(filePath);
     file.setDirectWriteFallback(false);

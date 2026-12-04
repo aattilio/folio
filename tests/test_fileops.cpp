@@ -1805,6 +1805,53 @@ private slots:
         QCOMPARE(desktopFile.readAll(), desktopContents);
     }
 
+    void recordingRecentsKeepsUnavailableBookmarks()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+        const QString missing = data.filePath("offline/archive.txt");
+        const QString opened = files.filePath("opened.txt");
+        write(opened, "open");
+        const QString recent = FolderModel::recentFile();
+        write(recent, "<xbel><bookmark href=\"" + QUrl::fromLocalFile(missing).toEncoded()
+                      + "\" modified=\"2026-03-02T00:00:00Z\"/></xbel>");
+
+        QVERIFY(FolderModel::recordRecent(opened));
+        QFile saved(recent);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray contents = saved.readAll();
+        QVERIFY(contents.contains(QUrl::fromLocalFile(missing).toEncoded()));
+        QVERIFY(contents.contains(QUrl::fromLocalFile(opened).toEncoded()));
+    }
+
+    void recentsWatchTheirDirectoryWhenFirstImportCreatesTheFile()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+        const QString first = files.filePath("first.txt");
+        const QString second = files.filePath("second.txt");
+        write(first, "first");
+        write(second, "second");
+        const QByteArray desktopContents =
+            "<xbel><bookmark href=\"" + QUrl::fromLocalFile(first).toEncoded()
+            + "\" modified=\"2026-03-02T00:00:00Z\"/></xbel>";
+        write(data.filePath("recently-used.xbel"), desktopContents);
+
+        FolderModel model;
+        QSignalSpy loaded(&model, &FolderModel::loaded);
+        model.setPath(FolderModel::recentPath());
+        QVERIFY(loaded.wait(3000));
+        QCOMPARE(model.count(), 1);
+        QVERIFY(FolderModel::recordRecent(second));
+        QTRY_COMPARE_WITH_TIMEOUT(model.count(), 2, 3000);
+        QCOMPARE(model.get(0).value("path").toString(), second);
+        QCOMPARE(model.get(1).value("path").toString(), first);
+    }
+
     void trashListsEveryDrivesTrash()
     {
         // Another drive's trash is listed and searched with the home one's,
