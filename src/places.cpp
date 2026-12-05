@@ -52,6 +52,13 @@ QString displayName(const QString &name) {
     return name == "omarchy" ? QStringLiteral("Omarchy") : name;
 }
 
+FolioBookmark makeBookmark(const QString &uri, const QString &label) {
+    const QUrl url(uri);
+    if (!url.isValid() || url.scheme().isEmpty())
+        return {};
+    return {uri, url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString(), label};
+}
+
 FolioBookmark parseBookmarkLine(const QString &line) {
     qsizetype start = 0;
     while (start < line.size() && line.at(start).isSpace())
@@ -60,11 +67,7 @@ FolioBookmark parseBookmarkLine(const QString &line) {
         return {};
     const qsizetype space = line.indexOf(QLatin1Char(' '), start);
     const QString uri = (space < 0 ? line.mid(start) : line.mid(start, space - start)).trimmed();
-    const QUrl url(uri);
-    if (!url.isValid() || url.scheme().isEmpty())
-        return {};
-    return {uri, url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString(),
-            space < 0 ? QString() : line.mid(space).trimmed()};
+    return makeBookmark(uri, space < 0 ? QString() : line.mid(space).trimmed());
 }
 
 // Reads Folio-owned bookmarks into sidebar pins. Remote addresses are
@@ -81,7 +84,7 @@ QVariantList parseBookmarks(const QList<FolioBookmark> &bookmarks, const QString
             || !QFileInfo(entry.localPath).isDir())
             continue;
         seen << entry.localPath;
-        const QString label = entry.label;
+        const QString label = entry.label.trimmed();
         pinned << QVariantMap{{"name", label.isEmpty() ? displayName(QFileInfo(entry.localPath).fileName()) : label},
                               {"path", entry.localPath}, {"icon", "folder"}};
     }
@@ -339,33 +342,45 @@ void Places::renamed(const QString &from, const QString &to) {
     if (!before.isEmpty() && !after.isEmpty() && before != after && QFileInfo(after).isDir()) {
         const QString beforePrefix = before.endsWith('/') ? before : before + '/';
         const QString afterPrefix = after.endsWith('/') ? after : after + '/';
-        QList<FolioBookmark> bookmarks = readBookmarks();
-        bool moved = false;
-        for (FolioBookmark &entry : bookmarks) {
-            if (entry.localPath.isEmpty())
-                continue;
-            QString updated;
-            if (entry.localPath == before)
-                updated = after;
-            else if (entry.localPath.startsWith(beforePrefix))
-                updated = afterPrefix + entry.localPath.mid(beforePrefix.size());
-            else
-                continue;
-            entry.uri = QString::fromUtf8(QUrl::fromLocalFile(updated).toEncoded());
-            entry.localPath = updated;
-            moved = true;
+        bool readable = false;
+        QList<FolioBookmark> bookmarks = readBookmarks(&readable);
+        if (!readable) {
+            const auto affected = [&](const QVariant &pin) {
+                const QString path = pin.toMap().value("path").toString();
+                return path == before || path.startsWith(beforePrefix);
+            };
+            if (std::any_of(m_pinned.cbegin(), m_pinned.cend(), affected))
+                emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
+        } else {
+            bool moved = false;
+            for (FolioBookmark &entry : bookmarks) {
+                if (entry.localPath.isEmpty())
+                    continue;
+                QString updated;
+                if (entry.localPath == before)
+                    updated = after;
+                else if (entry.localPath.startsWith(beforePrefix))
+                    updated = afterPrefix + entry.localPath.mid(beforePrefix.size());
+                else
+                    continue;
+                entry.uri = QString::fromUtf8(QUrl::fromLocalFile(updated).toEncoded());
+                entry.localPath = updated;
+                moved = true;
+            }
+            if (moved && !writeBookmarks(bookmarks))
+                emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
         }
-        if (moved && !writeBookmarks(bookmarks))
-            emit failed(tr("Couldn't save the pin to %1.").arg(bookmarksPath()));
     }
     refreshPlaces();
     refreshPinned();
     emit changed();
 }
 
-QList<FolioBookmark> Places::readBookmarks(bool *ok) const {
+QList<FolioBookmark> Places::readBookmarks(bool *ok, bool *fromLegacy) const {
     if (ok)
         *ok = true;
+    if (fromLegacy)
+        *fromLegacy = false;
     QFile file(bookmarksPath());
     if (!file.exists()) {
         QFile legacy(legacyBookmarksPath());
@@ -376,6 +391,8 @@ QList<FolioBookmark> Places::readBookmarks(bool *ok) const {
                 *ok = false;
             return {};
         }
+        if (fromLegacy)
+            *fromLegacy = true;
         QList<FolioBookmark> imported;
         const QStringList lines = QString::fromUtf8(legacy.readAll()).split('\n');
         for (const QString &line : lines) {
@@ -405,15 +422,19 @@ QList<FolioBookmark> Places::readBookmarks(bool *ok) const {
             return {};
         }
         const QJsonObject object = value.toObject();
-        const QString uri = object.value(QStringLiteral("uri")).toString();
-        const QUrl url(uri);
-        if (!url.isValid() || url.scheme().isEmpty() || !object.value(QStringLiteral("label")).isString()) {
+        const QJsonValue labelValue = object.value(QStringLiteral("label"));
+        if (!labelValue.isUndefined() && !labelValue.isNull() && !labelValue.isString()) {
             if (ok)
                 *ok = false;
             return {};
         }
-        bookmarks << FolioBookmark{uri, url.isLocalFile() ? QDir::cleanPath(url.toLocalFile()) : QString(),
-                                   object.value(QStringLiteral("label")).toString()};
+        const FolioBookmark entry = makeBookmark(object.value(QStringLiteral("uri")).toString(), labelValue.toString());
+        if (entry.uri.isEmpty()) {
+            if (ok)
+                *ok = false;
+            return {};
+        }
+        bookmarks << entry;
     }
     return bookmarks;
 }
@@ -431,15 +452,19 @@ bool Places::writeBookmarks(const QList<FolioBookmark> &bookmarks) {
 }
 
 void Places::refreshPinned() {
-    bool readable = false;
-    const QList<FolioBookmark> bookmarks = readBookmarks(&readable);
+    bool readable = false, imported = false;
+    QList<FolioBookmark> bookmarks = readBookmarks(&readable, &imported);
     if (!readable)
         return;
-    // The first successful write adopts the legacy GTK bookmarks without
+    // The first successful write adopts existing legacy GTK bookmarks without
     // changing the source. Keep all valid URI entries, including remote ones
     // used by shell plugins.
-    if (!QFileInfo::exists(bookmarksPath())) {
-        if (!writeBookmarks(bookmarks)) {
+    if (imported) {
+        if (QFileInfo::exists(bookmarksPath())) {
+            bookmarks = readBookmarks(&readable);
+            if (!readable)
+                return;
+        } else if (!writeBookmarks(bookmarks)) {
             if (!m_bookmarkImportFailureReported) {
                 m_bookmarkImportFailureReported = true;
                 const QString path = bookmarksPath();

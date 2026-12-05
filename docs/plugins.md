@@ -72,25 +72,30 @@ the Upload To menu:
 # Lists Folio's remote bookmarks, one item per server.
 bookmarks="${XDG_CONFIG_HOME:-$HOME/.config}/folio/bookmarks.json"
 
-# A bookmark's label can hold quotes or backslashes, which JSON escapes.
-quote() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+[ -r "$bookmarks" ] || { printf '{"items":[]}\n'; exit 0; }
 
-printf '{"items":['
-if [ -r "$bookmarks" ]; then
-  jq -c '.[] | select(.uri | test("^(sftp|smb|davs?|ftp)://"))' "$bookmarks" | while IFS= read -r entry; do
-    url=$(printf '%s' "$entry" | jq -r '.uri')
-    label=$(printf '%s' "$entry" | jq -r '.label')
-    # Bookmarks without a label go by their server's name.
-    host=${url#*://}
-    host=${host%%/*}
-    scheme=$(printf '%s' "${url%%://*}" | tr 'a-z' 'A-Z')
-    printf '%s{"id":%s,"name":%s,"icon":"server.svg","subtitle":"%s",' \
-      "$separator" "$(quote "$url")" "$(quote "${label:-$host}")" "$scheme"
-    printf '"details":[["Address",%s]],"open":{"mount":%s}}' "$(quote "$url")" "$(quote "$url")"
-    separator=,
-  done
-fi
-printf ']}\n'
+jq -sc '
+  if length == 1 and (.[0] | type) == "array" then
+    {
+      items: [
+        .[0][]
+        | select((.uri? // "") | test("^(sftp|smb|davs?|ftp)://"))
+        | (.uri | sub("^[^:]+://"; "") | split("/")[0]) as $host
+        | (.uri | split("://")[0] | ascii_upcase) as $scheme
+        | {
+            id: .uri,
+            name: (if (.label // "") == "" then $host else .label end),
+            icon: "server.svg",
+            subtitle: $scheme,
+            details: [["Address", .uri]],
+            open: { mount: .uri }
+          }
+      ]
+    }
+  else
+    { items: [] }
+  end
+' "$bookmarks" 2>/dev/null || printf '{"items":[]}\n'
 ```
 
 `upload`, which Folio runs with the selected files as its arguments and the

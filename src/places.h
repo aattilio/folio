@@ -105,7 +105,7 @@ private:
     QString hiddenPath() const;
     QStringList readHidden() const;
     bool writeHidden(const QStringList &names);
-    QList<FolioBookmark> readBookmarks(bool *ok = nullptr) const;
+    QList<FolioBookmark> readBookmarks(bool *ok = nullptr, bool *fromLegacy = nullptr) const;
     bool writeBookmarks(const QList<FolioBookmark> &bookmarks);
     QString userDirectory(int location, const QString &fallback) const;
 

@@ -183,6 +183,65 @@ private slots:
         QVERIFY(QFileInfo::exists(legacy.fileName()));
     }
 
+    void freshHomeWithoutGtkBookmarksDoesNotWriteOrFailOnStartup()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        QVERIFY(QDir().mkpath(home.filePath(".config")));
+        write(home.filePath(".config/folio"), "not a directory");
+
+        Places places(home.path());
+        QSignalSpy failed(&places, &Places::failed);
+        places.refresh();
+        QCoreApplication::processEvents();
+        QCOMPARE(failed.count(), 0);
+        QVERIFY(places.pinned().isEmpty());
+        QVERIFY(!QFileInfo::exists(home.filePath(".config/folio/bookmarks.json")));
+    }
+
+    void existingFolioBookmarksAreNotOverwrittenByGtkBookmarks()
+    {
+        QTemporaryDir home;
+        QVERIFY(home.isValid());
+        for (const char *dir : {"Work/folio", "Work/gtk-only", "Work/my #1 100% café"})
+            QVERIFY(QDir(home.path()).mkpath(dir));
+
+        const QString legacyPath = home.filePath(".config/gtk-3.0/bookmarks");
+        const QString jsonPath = home.filePath(".config/folio/bookmarks.json");
+        QVERIFY(QDir().mkpath(QFileInfo(legacyPath).absolutePath()));
+        QVERIFY(QDir().mkpath(QFileInfo(jsonPath).absolutePath()));
+
+        // Existing Folio bookmarks (even with omitted "label" or empty array)
+        // win over GTK bookmarks, and later GTK edits are ignored.
+        write(legacyPath, QUrl::fromLocalFile(home.filePath("Work/gtk-only")).toEncoded() + " GTK Only\n");
+        const QString special = home.filePath("Work/my #1 100% café");
+        const QJsonArray initial{
+            QJsonObject{{"uri", QString::fromLatin1(QUrl::fromLocalFile(special).toEncoded())}},
+        };
+        write(jsonPath, QJsonDocument(initial).toJson());
+
+        Places places(home.path());
+        QCOMPARE(places.pinned().size(), 1);
+        QCOMPARE(places.pinned().at(0).toMap().value("path").toString(), special);
+        QCOMPARE(places.pinned().at(0).toMap().value("name").toString(), QString("my #1 100% café"));
+        QVERIFY(!places.isPinned(home.filePath("Work/gtk-only")));
+
+        // Corrupt Folio bookmarks are never silently overwritten on pin/unpin/rename.
+        const QByteArray corrupt = "{not valid json";
+        write(jsonPath, corrupt);
+        QSignalSpy failed(&places, &Places::failed);
+        QVERIFY(!places.pin(home.filePath("Work/folio")).isEmpty());
+        places.unpin(special);
+        QCOMPARE(failed.count(), 1);
+        QVERIFY(QDir(home.path()).rename("Work", "Projects"));
+        places.renamed(home.filePath("Work"), home.filePath("Projects"));
+        QCOMPARE(failed.count(), 2);
+
+        QFile file(jsonPath);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), corrupt);
+    }
+
     void placesTellOnlyWhatChanged()
     {
         // The poll finds the same folders most times: the sidebar isn't
