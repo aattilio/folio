@@ -511,7 +511,8 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
             drive = d.toMap();
     const QString release = drive.value("release").toString();
     const QString identity = drive.value("identity").toString();
-    if (release.isEmpty() || identity.isEmpty() || identity != expectedIdentity || m_releasingRoots.contains(path))
+    if (release.isEmpty() || identity.isEmpty() || identity != expectedIdentity
+        || m_releasingRoots.contains(path) || m_releasingIdentities.contains(identity))
         return;
     const QString name = drive.value("name").toString();
     const QStringList roots = drive.value("mounts").toStringList().isEmpty() ? QStringList{path}
@@ -519,14 +520,16 @@ void Places::eject(const QString &path, const QString &expectedIdentity) {
     for (const QString &root : roots)
         leave(root);
     m_releasingRoots.insert(path);
+    m_releasingIdentities.insert(identity);
 
     const auto disks = Disks::instance();
     auto *watcher = new QFutureWatcher<QString>(this);
     auto running = std::make_shared<QEventLoopLocker>();
-    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, name] {
+    connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, path, identity, name] {
         const QString error = watcher->result();
         watcher->deleteLater();
         m_releasingRoots.remove(path);
+        m_releasingIdentities.remove(identity);
         refresh();
         if (!error.isEmpty())
             emit failed(tr("Couldn't release %1: %2").arg(name, error));

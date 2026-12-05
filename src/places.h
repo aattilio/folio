@@ -119,4 +119,7 @@ private:
     // Another refresh was asked for while one was reading.
     bool m_rereadMounts = false;
     QSet<QString> m_releasingRoots;
+    // Drives with a release in flight, so sibling partition rows of the
+    // same disk can't start a second one while the first is pending.
+    QSet<QString> m_releasingIdentities;
 };
