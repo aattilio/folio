@@ -2,8 +2,11 @@
 
 #include <QFutureWatcher>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 #include <QVariantList>
+
+struct Disk;
 
 // The sidebar's own rows: the user's places, pinned folders, views and
 // drives (plugins add the rest). Each list is small, so it is handed to QML
@@ -74,14 +77,18 @@ public:
         bool canUnmount = false;
         qint64 free = -1;
         QString identity;
+        QString filesystem;
         QStringList mounts;
-        QStringList filesystems;
-        QStringList unlocked;
     };
-    // The physical drives among the mounts, one entry per drive: removable
-    // and extra internal disks, never the system's own partitions. Each
-    // says how it's let go of ("release": "eject", "unmount", or empty when
-    // it can't be) and how much is free.
+    // Combines UDisks disks with mounted filesystem details (free space, type,
+    // device path), skipping system and ignored disks/partitions while keeping
+    // eligible unmatched local block mounts (such as LVM volumes) navigable.
+    static QList<Mount> mountsForDisks(const QList<Disk> &disks, const QList<Mount> &mounted,
+                                       const QString &systemDevice = {});
+    // The physical drives among the mounts, one entry per mounted partition:
+    // removable and extra internal disks, never the system's own partitions.
+    // Each says how it's let go of ("release": "eject", "unmount", or empty
+    // when it can't be) and how much is free.
     static QVariantList physicalDrives(const QList<Mount> &mounts);
 
 signals:
@@ -92,6 +99,7 @@ signals:
     void failed(const QString &message);
 
 private:
+    friend class PlacesDisksTests;
     void refreshPlaces();
     void refreshDevices();
     // Every mount and its free space, read off the UI thread: reading them

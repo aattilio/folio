@@ -6,7 +6,7 @@ import QtQuick
 FolioMenu {
     id: menu
 
-    // The sidebar's row for the drive: {name, path, release}.
+    // The sidebar's row for the drive: {name, path, release, identity}.
     property var drive: ({})
     // What udisks knows of it (fileOps.driveAt), or empty.
     property var disk: ({})
