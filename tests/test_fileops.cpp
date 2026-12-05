@@ -5,6 +5,7 @@
 
 #include <QClipboard>
 #include <QEventLoopLocker>
+#include <QLockFile>
 #include <QMimeData>
 #include <QMimeDatabase>
 #include <QSemaphore>
@@ -2431,6 +2432,146 @@ private slots:
         const auto afterClear = FolderModel::listRecent(recent, false);
         QCOMPARE(afterClear.size(), 1);
         QCOMPARE(afterClear.first().path, second);
+    }
+
+    void recentsAsyncRejectsCrossProcessClearAndKeepsPostClearOpens()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+
+        const QString first = files.filePath("first.txt");
+        const QString preClear = files.filePath("pre-clear.txt");
+        const QString postClear = files.filePath("post-clear.txt");
+        const QString postLocalClear = files.filePath("post-local-clear.txt");
+        write(first, "1");
+        write(preClear, "2");
+        write(postClear, "3");
+        write(postLocalClear, "4");
+
+        // Initialize Folio's XBEL file at generation 0.
+        QVERIFY(FolderModel::recordRecent(first));
+        const QString recent = FolderModel::recentFile();
+
+        // Cross-process clear while the writer pool is busy must reject opens
+        // queued before the clear (even though committedClearSeq() didn't change).
+        {
+            QLockFile lock(recent + QStringLiteral(".lock"));
+            QVERIFY(lock.tryLock(1000));
+            const auto unlock = qScopeGuard([&] { lock.unlock(); });
+
+            FolderModel::recordRecentAsync(first);
+            QVERIFY(FolderModel::listingPool().waitForDone(3000));
+            FolderModel::recordRecentAsync(preClear);
+            QVERIFY(FolderModel::listingPool().waitForDone(3000));
+
+            // Simulate another Folio process clearing Recents and bumping generation.
+            write(recent, "<?xml version=\"1.0\"?><xbel version=\"1.0\" generation=\"1\"/>");
+        }
+
+        // Queue a post-clear open as a FIFO fence behind first and preClear.
+        FolderModel::recordRecentAsync(postClear);
+        QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(recent, false).size(), 1, 3000);
+        const auto afterCrossProcess = FolderModel::listRecent(recent, false);
+        QCOMPARE(afterCrossProcess.size(), 1);
+        QCOMPARE(afterCrossProcess.first().path, postClear);
+
+        // An open queued immediately after an in-process clearRecentAsync() must
+        // observe the post-clear generation and be kept once the clear finishes.
+        QObject ctx;
+        bool clearDone = false;
+        bool clearOk = false;
+        {
+            QLockFile lock(recent + QStringLiteral(".lock"));
+            QVERIFY(lock.tryLock(1000));
+            const auto unlock = qScopeGuard([&] { lock.unlock(); });
+
+            FolderModel::clearRecentAsync(&ctx, [&](bool ok) {
+                clearDone = true;
+                clearOk = ok;
+            });
+            FolderModel::recordRecentAsync(postLocalClear);
+        }
+
+        QTRY_VERIFY_WITH_TIMEOUT(clearDone, 3000);
+        QVERIFY(clearOk);
+        QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(recent, false).size(), 1, 3000);
+        const auto afterLocalClear = FolderModel::listRecent(recent, false);
+        QCOMPARE(afterLocalClear.size(), 1);
+        QCOMPARE(afterLocalClear.first().path, postLocalClear);
+    }
+
+    void recentsAsyncOutOfOrderChecksDoNotDemoteNewerOpens()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+
+        const QString first = files.filePath("first.txt");
+        const QString second = files.filePath("second.txt");
+        const QString third = files.filePath("third.txt");
+        const QString future = files.filePath("future.txt");
+        write(first, "1");
+        write(second, "2");
+        write(third, "3");
+        write(future, "4");
+
+        QVERIFY(FolderModel::listingPool().waitForDone(3000));
+        const int threads = FolderModel::listingPool().maxThreadCount();
+        QSemaphore started(0);
+        QSemaphore release(0);
+        bool released = false;
+        const auto unblock = qScopeGuard([&] {
+            if (!released) {
+                released = true;
+                release.release(threads);
+            }
+            FolderModel::listingPool().waitForDone(3000);
+        });
+        for (int i = 0; i < threads; ++i) {
+            FolderModel::listingPool().start([&] {
+                started.release();
+                release.acquire();
+            });
+        }
+        QVERIFY(started.tryAcquire(threads, 3000));
+
+        // Queue an older async open of `first` while listingPool() is saturated.
+        FolderModel::recordRecentAsync(first);
+        QTest::qWait(20);
+        QVERIFY(FolderModel::recordRecent(second));
+        QTest::qWait(20);
+        QVERIFY(FolderModel::recordRecent(first));
+
+        // Let the older background check finish after the newer open of `first`.
+        released = true;
+        release.release(threads);
+        QVERIFY(FolderModel::listingPool().waitForDone(3000));
+
+        // Fence behind the stale async write on recentWriterPool().
+        QTest::qWait(20);
+        FolderModel::recordRecentAsync(third);
+        const QString recent = FolderModel::recentFile();
+        QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(recent, false).size(), 3, 3000);
+        const auto listed = FolderModel::listRecent(recent, false);
+        QCOMPARE(listed.size(), 3);
+        QCOMPARE(listed.at(0).path, third);
+        QCOMPARE(listed.at(1).path, first);
+        QCOMPARE(listed.at(2).path, second);
+
+        // Reopening a future-dated imported entry still replaces its future timestamp.
+        write(recent, "<?xml version=\"1.0\"?><xbel version=\"1.0\"><bookmark href=\""
+                      + QUrl::fromLocalFile(future).toEncoded()
+                      + "\" modified=\"2099-01-01T00:00:00Z\"/></xbel>");
+        QVERIFY(FolderModel::recordRecent(future));
+        QTest::qWait(20);
+        QVERIFY(FolderModel::recordRecent(second));
+        const auto afterReopen = FolderModel::listRecent(recent, false);
+        QCOMPARE(afterReopen.size(), 2);
+        QCOMPARE(afterReopen.at(0).path, second);
+        QCOMPARE(afterReopen.at(1).path, future);
     }
 
     void recentsHandleCorruptAndUnreadableFiles()
