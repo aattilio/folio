@@ -3,12 +3,10 @@ import QtQuick
 // Actions for the Recents view in the sidebar.
 FolioMenu {
     id: recentMenu
-    trackShift: true
 
     signal clearRequested()
 
-    function show(near, at, ignoreInitialShift) {
-        syncShift(ignoreInitialShift)
+    function show(near, at) {
         openAt(near, at)
         currentIndex = 0
     }

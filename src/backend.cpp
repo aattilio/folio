@@ -614,13 +614,20 @@ void Backend::dismissMessage() {
 }
 
 void Backend::clearRecents() {
-    if (!FolderModel::clearRecent()) {
-        setMessage(tr("Couldn't clear Recents."));
-        return;
-    }
-    setMessage({});
-    if (path() == FolderModel::recentPath())
-        m_folder.reload();
+    QPointer<Backend> self(this);
+    const QString failure = tr("Couldn't clear Recents.");
+    FolderModel::clearRecentAsync(this, [self, failure](bool ok) {
+        if (!self)
+            return;
+        if (!ok) {
+            self->setMessage(failure);
+            return;
+        }
+        if (self->message() == failure)
+            self->setMessage({});
+        if (self->path() == FolderModel::recentPath())
+            self->m_folder.reload();
+    });
 }
 
 QString Backend::takeSelection() {

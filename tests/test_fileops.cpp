@@ -1866,6 +1866,222 @@ private slots:
         QCOMPARE(model.get(1).value("path").toString(), first);
     }
 
+    void recentsPreserveTimestampsDeduplicateAndHandleSpecialPaths()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+
+        const QString oldFile = files.filePath("old.txt");
+        const QString specialFile = files.filePath("a #b?c%20é.txt");
+        write(oldFile, "old");
+        write(specialFile, "special");
+        const QString recent = FolderModel::recentFile();
+        QVERIFY(QDir().mkpath(QFileInfo(recent).absolutePath()));
+        const QByteArray oldHref = QUrl::fromLocalFile(oldFile).toEncoded();
+        write(recent,
+              "<xbel version=\"1.0\">"
+              "<bookmark href=\"" + oldHref + "\" modified=\"2025-01-02T03:04:05Z\"/>"
+              "<bookmark href=\"" + oldHref + "\" modified=\"2024-01-01T00:00:00Z\"/>"
+              "</xbel>");
+
+        // Directories and missing files aren't recorded.
+        QVERIFY(!FolderModel::recordRecent(files.path()));
+        QVERIFY(!FolderModel::recordRecent(files.filePath("missing.txt")));
+
+        // openWith() with an unknown desktop app ID does not record the file.
+        FileOps ops;
+        ops.openWith(specialFile, QStringLiteral("folio-nonexistent-app-id.desktop"));
+        const auto beforeRecord = FolderModel::listRecent(recent, false);
+        QCOMPARE(beforeRecord.size(), 1);
+        QCOMPARE(beforeRecord.first().path, oldFile);
+
+        QVERIFY(FolderModel::recordRecent(specialFile));
+        const auto listed = FolderModel::listRecent(recent, false);
+        QCOMPARE(listed.size(), 2);
+        QCOMPARE(listed.at(0).path, specialFile);
+        QCOMPARE(listed.at(1).path, oldFile);
+
+        // Existing entry is deduplicated and keeps its original timestamp.
+        QFile saved(recent);
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        const QByteArray xml = saved.readAll();
+        QCOMPARE(xml.count(oldHref), 1);
+        QVERIFY(xml.contains("2025-01-02T03:04:05"));
+
+        // Folio's own Recents file is kept owner-only (0600).
+        const QFileDevice::Permissions perms = QFileInfo(recent).permissions();
+        QVERIFY((perms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                          | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0);
+        QVERIFY((perms & (QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+                == (QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+    }
+
+    void recentsPreserveVisibleEntriesBeyondUnfilteredTwoHundred()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+
+        const QString oldVisible = files.filePath("still-here.txt");
+        const QString newlyOpened = files.filePath("new.txt");
+        write(oldVisible, "keep");
+        write(newlyOpened, "new");
+
+        QByteArray xml = "<xbel version=\"1.0\">";
+        for (int i = 0; i < 205; ++i) {
+            const QString missing = files.filePath(QString("gone-%1.txt").arg(i));
+            xml += "<bookmark href=\"" + QUrl::fromLocalFile(missing).toEncoded()
+                + "\" modified=\"2026-03-02T00:00:00Z\"/>";
+        }
+        xml += "<bookmark href=\"" + QUrl::fromLocalFile(oldVisible).toEncoded()
+            + "\" modified=\"2026-03-01T00:00:00Z\"/></xbel>";
+        const QString recent = FolderModel::recentFile();
+        QVERIFY(QDir().mkpath(QFileInfo(recent).absolutePath()));
+        write(recent, xml);
+
+        QVERIFY(FolderModel::recordRecent(newlyOpened));
+        const auto listed = FolderModel::listRecent(recent, false);
+        QCOMPARE(listed.size(), 2);
+        QCOMPARE(listed.at(0).path, newlyOpened);
+        QCOMPARE(listed.at(1).path, oldVisible);
+    }
+
+    void recentsAsyncWriteRecordsAndRespectsClear()
+    {
+        QTemporaryDir data, files;
+        QVERIFY(data.isValid());
+        QVERIFY(files.isValid());
+        const auto restore = dataHomeAt(data.path());
+
+        const QString first = files.filePath("first.txt");
+        const QString second = files.filePath("second.txt");
+        write(first, "1");
+        write(second, "2");
+
+        FolderModel::recordRecentAsync(first);
+        QTRY_COMPARE_WITH_TIMEOUT(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 1, 3000);
+        QCOMPARE(FolderModel::listRecent(FolderModel::recentFile(), false).first().path, first);
+
+        // Clearing immediately after queuing an async write leaves Recents empty.
+        FolderModel::recordRecentAsync(second);
+        QVERIFY(FolderModel::clearRecent());
+        QTest::qWait(100);
+        QCOMPARE(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 0);
+
+        // Clearing removes future-dated bookmarks and still allows subsequent opens.
+        const QString recent = FolderModel::recentFile();
+        write(recent, "<xbel version=\"1.0\"><bookmark href=\""
+                      + QUrl::fromLocalFile(first).toEncoded()
+                      + "\" modified=\"2099-01-01T00:00:00Z\"/></xbel>");
+        QVERIFY(FolderModel::clearRecent());
+        QCOMPARE(FolderModel::listRecent(recent, false).size(), 0);
+        QVERIFY(FolderModel::recordRecent(second));
+        const auto afterClear = FolderModel::listRecent(recent, false);
+        QCOMPARE(afterClear.size(), 1);
+        QCOMPARE(afterClear.first().path, second);
+    }
+
+    void recentsHandleCorruptAndUnreadableFiles()
+    {
+        // Corrupt desktop XBEL imports valid bookmarks before the error and
+        // still produces a well-formed Folio XBEL file.
+        {
+            QTemporaryDir data, files;
+            QVERIFY(data.isValid());
+            QVERIFY(files.isValid());
+            const auto restore = dataHomeAt(data.path());
+            const QString good = files.filePath("good.txt");
+            write(good, "ok");
+            write(data.filePath("recently-used.xbel"),
+                  "<xbel version=\"1.0\"><bookmark href=\"" + QUrl::fromLocalFile(good).toEncoded()
+                  + "\" modified=\"2026-03-02T00:00:00Z\"/><bookmark href=\"file:///broken");
+
+            const auto entries = FolderModel::listRecent(FolderModel::recentFile(), false);
+            QCOMPARE(entries.size(), 1);
+            QCOMPARE(entries.first().path, good);
+            QFile migrated(FolderModel::recentFile());
+            QVERIFY(migrated.open(QIODevice::ReadOnly));
+            QVERIFY(migrated.readAll().contains("</xbel>"));
+        }
+
+        // Backend::clearRecents() clears Folio's list and reloads the active Recents view.
+        {
+            QTemporaryDir data, files;
+            QVERIFY(data.isValid());
+            QVERIFY(files.isValid());
+            const auto restore = dataHomeAt(data.path());
+            const QString opened = files.filePath("opened.txt");
+            write(opened, "x");
+            QVERIFY(FolderModel::recordRecent(opened));
+
+            Backend backend(files.path());
+            backend.navigate(FolderModel::recentPath());
+            QTRY_COMPARE(backend.folder()->count(), 1);
+            backend.clearRecents();
+            QTRY_COMPARE(backend.folder()->count(), 0);
+            QVERIFY(backend.message().isEmpty());
+        }
+
+        if (::geteuid() != 0) {
+            // Unreadable desktop XBEL still writes an empty marker and never blocks recordRecent().
+            QTemporaryDir data, files;
+            QVERIFY(data.isValid());
+            QVERIFY(files.isValid());
+            const auto restore = dataHomeAt(data.path());
+            const QString desktop = data.filePath("recently-used.xbel");
+            write(desktop, "<xbel/>");
+            QVERIFY(QFile::setPermissions(desktop, QFileDevice::Permissions{}));
+            const auto restoreDesktop = qScopeGuard([&] {
+                QFile::setPermissions(desktop, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            });
+
+            QCOMPARE(FolderModel::listRecent(FolderModel::recentFile(), false).size(), 0);
+            QVERIFY(QFileInfo::exists(FolderModel::recentFile()));
+
+            // Unreadable existing Folio XBEL is not silently wiped by recordRecent().
+            const QString kept = files.filePath("kept.txt");
+            const QString next = files.filePath("next.txt");
+            write(kept, "kept");
+            write(next, "next");
+            QVERIFY(FolderModel::recordRecent(kept));
+            const QString own = FolderModel::recentFile();
+            QVERIFY(QFile::setPermissions(own, QFileDevice::Permissions{}));
+            const auto restoreOwn = qScopeGuard([&] {
+                QFile::setPermissions(own, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+            });
+            QVERIFY(!FolderModel::recordRecent(next));
+            QVERIFY(QFile::setPermissions(own, QFileDevice::ReadOwner | QFileDevice::WriteOwner));
+            const auto still = FolderModel::listRecent(own, false);
+            QCOMPARE(still.size(), 1);
+            QCOMPARE(still.first().path, kept);
+
+            // If Folio's data directory is read-only so migration can't write,
+            // listRecent() falls back to reading the shared desktop history.
+            QTemporaryDir roData, roFiles;
+            QVERIFY(roData.isValid());
+            QVERIFY(roFiles.isValid());
+            const auto roRestore = dataHomeAt(roData.path());
+            const QString desktopVisible = roFiles.filePath("desktop.txt");
+            write(desktopVisible, "visible");
+            write(roData.filePath("recently-used.xbel"),
+                  "<xbel version=\"1.0\"><bookmark href=\"" + QUrl::fromLocalFile(desktopVisible).toEncoded()
+                  + "\" modified=\"2026-03-02T00:00:00Z\"/></xbel>");
+            const QString folioDir = roData.filePath("folio");
+            QVERIFY(QDir().mkpath(folioDir));
+            QVERIFY(QFile::setPermissions(folioDir, QFileDevice::ReadOwner | QFileDevice::ExeOwner));
+            const auto restoreFolioDir = qScopeGuard([&] {
+                QFile::setPermissions(folioDir, QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            });
+            const auto fallback = FolderModel::listRecent(FolderModel::recentFile(), false);
+            QCOMPARE(fallback.size(), 1);
+            QCOMPARE(fallback.first().path, desktopVisible);
+            QVERIFY(!QFileInfo::exists(FolderModel::recentFile()));
+        }
+    }
+
     void trashListsEveryDrivesTrash()
     {
         // Another drive's trash is listed and searched with the home one's,
@@ -3972,7 +4188,8 @@ private slots:
     {
         const QString before = QDir::currentPath();
         const auto restore = qScopeGuard([before] { QDir::setCurrent(before); });
-        QTemporaryDir home;
+        QTemporaryDir home, data;
+        const auto restoreData = dataHomeAt(data.path());
         QDir(home.path()).mkpath("Work");
         const QString work = QFileInfo(home.filePath("Work")).canonicalFilePath();
         Backend kept(home.path()), other(home.path());
@@ -3986,6 +4203,7 @@ private slots:
         kept.navigate(work);
         // A view isn't a folder to work in: it stays where it was.
         kept.navigate(FolderModel::recentPath());
+        QTRY_VERIFY(!kept.folder()->loading());
         QCOMPARE(QDir::currentPath(), work);
         // Only the pane used last moves it, until another one takes it.
         other.navigate(home.path());

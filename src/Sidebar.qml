@@ -107,8 +107,8 @@ Rectangle {
     // Rows taken away under the keyboard leave it on the last one.
     onRowsChanged: cursor = Math.max(0, Math.min(cursor, rows.length - 1))
 
-    // Alt+⏎ (or the Menu key) on a drive or a folder of Home or Pinned
-    // opens its menu beside it; the files' menu stands aside for it.
+    // Alt+⏎ (or the Menu key) on a drive, a folder of Home or Pinned, or
+    // Recents opens its menu beside it; the files' menu stands aside for it.
     readonly property var keyedDrive: activeFocus && cursor >= devicesAt && cursor < pluginsAt
                                       ? driveRows.itemAt(cursor - devicesAt) : null
     readonly property var keyedPlace: !activeFocus ? null
@@ -143,15 +143,14 @@ Rectangle {
             showPlaceMenu(keyedPlace.modelData, cursor >= pinnedAt, keyedPlace, null,
                           event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
         else if (keyedView && keyedView.modelData.icon === "recent")
-            showRecentMenu(keyedView, null, event.key === Qt.Key_F10 && !!(event.modifiers & Qt.ShiftModifier))
+            showRecentMenu(keyedView)
         else
             return false
         return true
     }
-    function showRecentMenu(near, at, openedWithShift) {
+    function showRecentMenu(near, at) {
         recentMenuLoader.active = true
-        recentMenuLoader.item.show(near, at,
-                                   openedWithShift === true)
+        recentMenuLoader.item.show(near, at)
     }
 
     Loader {
@@ -546,10 +545,8 @@ Rectangle {
                     onClicked: sidebar.go(modelData.path)
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        onTapped: (point) => {
-                            if (viewRow.modelData.icon === "recent")
-                                sidebar.showRecentMenu(viewRow, point.scenePosition, false)
-                        }
+                        enabled: viewRow.modelData.icon === "recent"
+                        onTapped: (point) => sidebar.showRecentMenu(null, point.scenePosition)
                     }
                 }
             }

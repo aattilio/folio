@@ -2539,6 +2539,8 @@ static QString launchDesktopApp(const QString &path, const QString &appId, const
         g_error_free(error);
     g_list_free_full(files, g_object_unref);
     g_object_unref(app);
+    if (problem.isEmpty())
+        FolderModel::recordRecentAsync(path);
     return problem;
 }
 
@@ -2578,10 +2580,7 @@ QString FileOps::openInDefaultApp(const QString &path) {
     const QString missing = tr("No app is set up to open %1.").arg(QFileInfo(path).fileName());
     if (id.isEmpty())
         return missing;
-    const QString problem = launchDesktopApp(path, id, missing);
-    if (problem.isEmpty())
-        FolderModel::recordRecent(path);
-    return problem;
+    return launchDesktopApp(path, id, missing);
 }
 
 QVariantList FileOps::appsFor(const QString &path, const QString &knownMime) const {
@@ -2681,8 +2680,6 @@ void FileOps::openWith(const QString &path, const QString &appId) {
     }
     if (const QString problem = launchDesktopApp(path, appId); !problem.isEmpty())
         emit failed(problem);
-    else
-        FolderModel::recordRecent(path);
 }
 
 void FileOps::setDefaultApp(const QString &path, const QString &appId) {
