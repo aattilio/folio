@@ -661,7 +661,9 @@ static QString trashOnMountedVolume(const QString &path) {
         return {};
 
     const QByteArray uid = QByteArray::number(::geteuid());
+    const QString uidName = QString::fromLocal8Bit(uid);
     ScopedFd trashFd;
+    QString trashPath;
     struct stat sharedStatus {};
     if (::fstatat(rootFd.get(), ".Trash", &sharedStatus, AT_SYMLINK_NOFOLLOW) == 0
         && S_ISDIR(sharedStatus.st_mode) && (sharedStatus.st_mode & S_ISVTX) != 0) {
@@ -669,12 +671,12 @@ static QString trashOnMountedVolume(const QString &path) {
         if (sharedFd) {
             struct stat openedStatus {};
             if (::fstat(sharedFd.get(), &openedStatus) == 0 && S_ISDIR(openedStatus.st_mode)
-                && (openedStatus.st_mode & S_ISVTX) != 0)
-                trashFd = privateDirectoryAt(sharedFd.get(), uid);
+                && (openedStatus.st_mode & S_ISVTX) != 0 && (trashFd = privateDirectoryAt(sharedFd.get(), uid)))
+                trashPath = root + "/.Trash/" + uidName;
         }
     }
-    if (!trashFd)
-        trashFd = privateDirectoryAt(rootFd.get(), QByteArrayLiteral(".Trash-") + uid);
+    if (!trashFd && (trashFd = privateDirectoryAt(rootFd.get(), QByteArrayLiteral(".Trash-") + uid)))
+        trashPath = root + "/.Trash-" + uidName;
     if (!trashFd)
         return {};
 
@@ -720,7 +722,7 @@ static QString trashOnMountedVolume(const QString &path) {
             return {};
         }
         if (::renameat2(AT_FDCWD, sourceName.constData(), filesFd.get(), name.constData(), RENAME_NOREPLACE) == 0)
-            return QDir(root).filePath(QString::fromLocal8Bit(name.constData(), name.size()));
+            return trashPath + "/files/" + QString::fromLocal8Bit(name.constData(), name.size());
         const int renameError = errno;
         ::unlinkat(infoFd.get(), infoName.constData(), 0);
         if (renameError == EEXIST)
@@ -2765,6 +2767,33 @@ static void appendStatStamp(QByteArray &out, const QString &path) {
     out += '|';
 }
 
+// The session's desktops, lowercased as mimeapps.list names them.
+static QStringList desktopNames() {
+    QStringList names;
+    for (const QString &desktop : qEnvironmentVariable("XDG_CURRENT_DESKTOP").split(QLatin1Char(':'), Qt::SkipEmptyParts))
+        if (!names.contains(desktop.toLower()))
+            names << desktop.toLower();
+    return names;
+}
+
+// Every mimeapps.list that can hold defaults, in XDG precedence order: each
+// desktop's own file before the generic one, config before data.
+static QStringList mimeAppsFiles() {
+    QStringList files;
+    const QStringList desktops = desktopNames();
+    const auto add = [&](const QString &dir) {
+        for (const QString &desktop : desktops)
+            files << dir + '/' + desktop + QStringLiteral("-mimeapps.list");
+        files << dir + QStringLiteral("/mimeapps.list");
+    };
+    for (const QString &config : QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation))
+        add(config);
+    for (const QString &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
+        add(data + QStringLiteral("/applications"));
+    files.removeDuplicates();
+    return files;
+}
+
 static AppCache &appCache() {
     static AppCache cache;
     const QString home = QDir::homePath();
@@ -2787,12 +2816,10 @@ static AppCache &appCache() {
     stamp += qgetenv("XDG_CURRENT_DESKTOP");
     stamp += '|';
     appendStatStamp(stamp, home + "/.local/state/omarchy/defaults/editor");
-    for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation))
-        appendStatStamp(stamp, dir + "/mimeapps.list");
-    for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
+    for (const QString &file : mimeAppsFiles())
+        appendStatStamp(stamp, file);
+    for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
         appendStatStamp(stamp, dir + "/applications");
-        appendStatStamp(stamp, dir + "/applications/mimeapps.list");
-    }
     if (cache.stamp != stamp) {
         cache.stamp = stamp;
         cache.editorName.clear();
@@ -2878,16 +2905,6 @@ static void loadDesktopEntries(AppCache &cache) {
     }
 }
 
-static QStringList mimeAppsFiles() {
-    QStringList files;
-    for (const QString &config : QStandardPaths::standardLocations(QStandardPaths::GenericConfigLocation))
-        files << config + "/mimeapps.list";
-    for (const QString &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
-        files << data + "/applications/mimeapps.list";
-    files.removeDuplicates();
-    return files;
-}
-
 static QStringList mimeParents(const QString &mime) {
     QStringList types{mime};
     QMimeDatabase database;
@@ -2932,6 +2949,15 @@ static QStringList mimeAppIds(const QString &mime) {
     return ids;
 }
 
+// A default that can't run—hidden, or its TryExec isn't installed—is
+// skipped for the next one. NoDisplay entries still count: Omarchy's editor
+// handler is one, and its type's apps would otherwise never be named.
+static bool launchableDefault(const DesktopEntry &entry) {
+    if (entry.hidden)
+        return false;
+    return entry.tryExecutable.isEmpty() || !QStandardPaths::findExecutable(entry.tryExecutable).isEmpty();
+}
+
 static QString defaultDesktopApp(const QString &mime) {
     AppCache &cache = appCache();
     loadDesktopEntries(cache);
@@ -2941,13 +2967,13 @@ static QString defaultDesktopApp(const QString &mime) {
             QSettings settings(path, QSettings::IniFormat);
             settings.beginGroup(QStringLiteral("Default Applications"));
             for (const QString &id : semicolonList(settings.value(type).toString()))
-                if (cache.desktopEntries.contains(id))
+                if (cache.desktopEntries.contains(id) && launchableDefault(cache.desktopEntries.value(id)))
                     return id;
         }
     }
     const QStringList ids = mimeAppIds(mime);
     for (const QString &id : ids)
-        if (cache.desktopEntries.contains(id))
+        if (cache.desktopEntries.contains(id) && launchableDefault(cache.desktopEntries.value(id)))
             return id;
     return {};
 }
@@ -3202,6 +3228,85 @@ void FileOps::openWith(const QString &path, const QString &appId) {
         emit failed(problem);
 }
 
+// Percent-decodes a section or key name, so entries written either plain
+// (XDG) or escaped (QSettings) are found.
+static QString decodeIniName(const QString &name) {
+    QString out;
+    out.reserve(name.size());
+    for (qsizetype i = 0; i < name.size(); ++i) {
+        if (name.at(i) == QLatin1Char('%') && i + 2 < name.size()) {
+            const int hi = name.at(i + 1).digitValue();
+            const int lo = name.at(i + 2).digitValue();
+            if (hi >= 0 && hi <= 15 && lo >= 0 && lo <= 15) {
+                out += QChar(hi * 16 + lo);
+                i += 2;
+                continue;
+            }
+        }
+        out += name.at(i);
+    }
+    return out;
+}
+
+// Sets one key in one section of a mimeapps.list, in the plain XDG format
+// other desktop tools read: a bare [Section] header and an unquoted
+// key=value line. QSettings::IniFormat escapes spaces in section names and
+// quotes values holding semicolons, so the file is edited line by line
+// instead and every other line is kept as it was. An empty value removes
+// the key; a missing key or section is added at its end.
+static bool setMimeAppsKey(const QString &path, const QString &section, const QString &key, const QString &value) {
+    QFile file(path);
+    QStringList lines;
+    if (file.exists()) {
+        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        QTextStream in(&file);
+        while (!in.atEnd())
+            lines << in.readLine();
+        file.close();
+    }
+    QString current;
+    qsizetype sectionEnd = -1;
+    bool found = false;
+    for (qsizetype i = 0; i < lines.size(); ++i) {
+        const QString trimmed = lines.at(i).trimmed();
+        if (trimmed.startsWith(QLatin1Char('[')) && trimmed.endsWith(QLatin1Char(']'))) {
+            if (current == section)
+                sectionEnd = i;
+            current = decodeIniName(trimmed.mid(1, trimmed.size() - 2));
+            continue;
+        }
+        if (current != section || found)
+            continue;
+        const qsizetype eq = lines.at(i).indexOf(QLatin1Char('='));
+        if (eq < 0 || decodeIniName(lines.at(i).mid(0, eq).trimmed()) != key)
+            continue;
+        if (value.isEmpty())
+            lines.removeAt(i);
+        else
+            lines[i] = key + QLatin1Char('=') + value;
+        found = true;
+    }
+    if (!found && !value.isEmpty()) {
+        if (current == section)
+            sectionEnd = lines.size();
+        if (sectionEnd < 0) {
+            if (!lines.isEmpty() && !lines.last().trimmed().isEmpty())
+                lines << QString();
+            lines << QLatin1Char('[') + section + QLatin1Char(']');
+            sectionEnd = lines.size();
+        }
+        lines.insert(sectionEnd, key + QLatin1Char('=') + value);
+    }
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+        return false;
+    QTextStream out(&file);
+    for (const QString &line : std::as_const(lines))
+        out << line << '\n';
+    out.flush();
+    return out.status() == QTextStream::Ok && file.error() == QFile::NoError;
+}
+
 void FileOps::setDefaultApp(const QString &path, const QString &appId) {
     AppCache &cache = appCache();
     loadDesktopEntries(cache);
@@ -3212,32 +3317,30 @@ void FileOps::setDefaultApp(const QString &path, const QString &appId) {
     const QString mime = mimeFor(path);
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     QDir().mkpath(config);
-    QSettings settings(config + "/mimeapps.list", QSettings::IniFormat);
-    const auto putFirst = [&](const QString &section) {
-        settings.beginGroup(section);
-        QStringList ids = semicolonList(settings.value(mime).toString());
+    const QString file = config + "/mimeapps.list";
+    // Read through QSettings, which understands both the plain XDG file and
+    // one QSettings itself wrote, then save in the plain XDG format.
+    const QSettings settings(file, QSettings::IniFormat);
+    const auto joined = [&](const QString &section) {
+        QStringList ids = semicolonList(settings.value(section + '/' + mime).toString());
         ids.removeAll(appId);
-        ids.prepend(appId);
-        settings.setValue(mime, ids.join(QLatin1Char(';')) + QLatin1Char(';'));
-        settings.endGroup();
+        return ids;
     };
-    putFirst(QStringLiteral("Default Applications"));
-    putFirst(QStringLiteral("Added Associations"));
-    settings.beginGroup(QStringLiteral("Removed Associations"));
-    QStringList removed = semicolonList(settings.value(mime).toString());
-    removed.removeAll(appId);
-    if (removed.isEmpty())
-        settings.remove(mime);
-    else
-        settings.setValue(mime, removed.join(QLatin1Char(';')) + QLatin1Char(';'));
-    settings.endGroup();
-    settings.sync();
-    if (settings.status() != QSettings::NoError)
+    QStringList defaults = joined(QStringLiteral("Default Applications"));
+    defaults.prepend(appId);
+    QStringList added = joined(QStringLiteral("Added Associations"));
+    added.prepend(appId);
+    const QStringList removed = joined(QStringLiteral("Removed Associations"));
+    const auto value = [](const QStringList &ids) { return ids.join(QLatin1Char(';')) + QLatin1Char(';'); };
+    if (!setMimeAppsKey(file, QStringLiteral("Default Applications"), mime, value(defaults))
+        || !setMimeAppsKey(file, QStringLiteral("Added Associations"), mime, value(added))
+        || !setMimeAppsKey(file, QStringLiteral("Removed Associations"), mime, removed.isEmpty() ? QString() : value(removed))) {
         emit failed(tr("Couldn't make %1 the default app for %2: %3")
                         .arg(appName(cache.desktopEntries.value(appId)), QMimeDatabase().mimeTypeForName(mime).comment(),
                              tr("the MIME association couldn't be saved")));
-    else
-        ++s_appCacheEpoch;
+        return;
+    }
+    ++s_appCacheEpoch;
 }
 
 void FileOps::openTerminal(const QString &folder) {

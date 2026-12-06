@@ -100,9 +100,12 @@ chosen server in `FOLIO_TARGET`:
 
 ```sh
 #!/bin/sh
-# Copies selected files to the chosen SFTP bookmark. OpenSSH scp accepts the
-# sftp URI directly, using configured SSH keys, agent, and host-key checks.
-scp -- "$@" "$FOLIO_TARGET" || exit 1
+# Copies selected files to the chosen SFTP bookmark. OpenSSH scp takes an
+# scp:// URI, not an sftp:// one, so the bookmark's scheme is switched while
+# its user, host, port, and path stay as they are. Configured SSH keys,
+# agent, and host-key checks apply as usual.
+target=$(printf '%s' "$FOLIO_TARGET" | sed 's|^sftp://|scp://|')
+scp -- "$@" "$target" || exit 1
 echo '{"notice": "Uploaded."}'
 ```
 
