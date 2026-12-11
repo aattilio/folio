@@ -19,6 +19,7 @@
 #include <QMimeType>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -3248,23 +3249,19 @@ static QString decodeIniName(const QString &name) {
     return out;
 }
 
-// Sets one key in one section of a mimeapps.list, in the plain XDG format
-// other desktop tools read: a bare [Section] header and an unquoted
-// key=value line. QSettings::IniFormat escapes spaces in section names and
-// quotes values holding semicolons, so the file is edited line by line
-// instead and every other line is kept as it was. An empty value removes
-// the key; a missing key or section is added at its end.
-static bool setMimeAppsKey(const QString &path, const QString &section, const QString &key, const QString &value) {
-    QFile file(path);
-    QStringList lines;
-    if (file.exists()) {
-        if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
-            return false;
-        QTextStream in(&file);
-        while (!in.atEnd())
-            lines << in.readLine();
-        file.close();
-    }
+struct MimeAppsKeyUpdate {
+    QString section;
+    QString key;
+    QString value;
+};
+
+// Sets one key in the plain XDG format other desktop tools read: a bare
+// [Section] header and an unquoted key=value line. QSettings::IniFormat
+// escapes spaces in section names and quotes values holding semicolons, so
+// the file is edited line by line instead and every other line is kept as it
+// was. An empty value removes the key; a missing key or section is added at
+// its end.
+static void setMimeAppsKey(QStringList &lines, const QString &section, const QString &key, const QString &value) {
     QString current;
     qsizetype sectionEnd = -1;
     bool found = false;
@@ -3298,13 +3295,39 @@ static bool setMimeAppsKey(const QString &path, const QString &section, const QS
         }
         lines.insert(sectionEnd, key + QLatin1Char('=') + value);
     }
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate))
+}
+
+// Apply every association change in memory and publish it with one atomic
+// replacement. A failed write must leave the previous defaults usable.
+static bool setMimeAppsKeys(const QString &path, const QList<MimeAppsKeyUpdate> &updates) {
+    QStringList lines;
+    QFile input(path);
+    if (input.exists()) {
+        if (!input.open(QIODevice::ReadOnly | QIODevice::Text))
+            return false;
+        QTextStream in(&input);
+        while (!in.atEnd())
+            lines << in.readLine();
+        if (in.status() != QTextStream::Ok || input.error() != QFile::NoError)
+            return false;
+        input.close();
+    }
+    for (const MimeAppsKeyUpdate &update : updates)
+        setMimeAppsKey(lines, update.section, update.key, update.value);
+
+    QSaveFile file(path);
+    file.setDirectWriteFallback(false);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text))
         return false;
     QTextStream out(&file);
     for (const QString &line : std::as_const(lines))
         out << line << '\n';
     out.flush();
-    return out.status() == QTextStream::Ok && file.error() == QFile::NoError;
+    if (out.status() != QTextStream::Ok || file.error() != QFile::NoError) {
+        file.cancelWriting();
+        return false;
+    }
+    return file.commit();
 }
 
 void FileOps::setDefaultApp(const QString &path, const QString &appId) {
@@ -3317,7 +3340,9 @@ void FileOps::setDefaultApp(const QString &path, const QString &appId) {
     const QString mime = mimeFor(path);
     const QString config = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     QDir().mkpath(config);
-    const QString file = config + "/mimeapps.list";
+    const QStringList desktops = desktopNames();
+    const QString file = config + "/" + (desktops.isEmpty() ? QString() : desktops.constFirst() + QLatin1Char('-'))
+        + "mimeapps.list";
     // Read through QSettings, which understands both the plain XDG file and
     // one QSettings itself wrote, then save in the plain XDG format.
     const QSettings settings(file, QSettings::IniFormat);
@@ -3332,9 +3357,11 @@ void FileOps::setDefaultApp(const QString &path, const QString &appId) {
     added.prepend(appId);
     const QStringList removed = joined(QStringLiteral("Removed Associations"));
     const auto value = [](const QStringList &ids) { return ids.join(QLatin1Char(';')) + QLatin1Char(';'); };
-    if (!setMimeAppsKey(file, QStringLiteral("Default Applications"), mime, value(defaults))
-        || !setMimeAppsKey(file, QStringLiteral("Added Associations"), mime, value(added))
-        || !setMimeAppsKey(file, QStringLiteral("Removed Associations"), mime, removed.isEmpty() ? QString() : value(removed))) {
+    if (!setMimeAppsKeys(file, {
+            {QStringLiteral("Default Applications"), mime, value(defaults)},
+            {QStringLiteral("Added Associations"), mime, value(added)},
+            {QStringLiteral("Removed Associations"), mime, removed.isEmpty() ? QString() : value(removed)},
+        })) {
         emit failed(tr("Couldn't make %1 the default app for %2: %3")
                         .arg(appName(cache.desktopEntries.value(appId)), QMimeDatabase().mimeTypeForName(mime).comment(),
                              tr("the MIME association couldn't be saved")));

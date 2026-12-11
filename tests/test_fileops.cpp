@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <random>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <thread>
 
@@ -896,6 +897,65 @@ private slots:
 
         // For an unclaimed type with no default, every visible file handler stays.
         QCOMPARE(idsOf(ops.allApps(note, "application/octet-stream")), idsOf(base));
+    }
+
+    void fileOpsChangesDesktopDefaultAtomically()
+    {
+        QTemporaryDir dataHome, dataSystem, home;
+        QVERIFY(dataHome.isValid());
+        QVERIFY(dataSystem.isValid());
+        QVERIFY(home.isValid());
+        QVERIFY(QDir().mkpath(dataHome.filePath("applications")));
+        QVERIFY(QDir().mkpath(dataSystem.filePath("applications")));
+        const auto restoreDesktop = envGuard("XDG_CURRENT_DESKTOP", QByteArray("Hyprland"));
+        const auto restoreDataHome = envGuard("XDG_DATA_HOME", dataHome.path());
+        const auto restoreDataDirs = envGuard("XDG_DATA_DIRS", dataSystem.path());
+        const QString apps = dataHome.filePath("applications");
+        write(apps + "/old-handler.desktop",
+              "[Desktop Entry]\nType=Application\nName=Old Handler\nExec=/usr/bin/true %f\nMimeType=text/plain;\n");
+        write(apps + "/new-handler.desktop",
+              "[Desktop Entry]\nType=Application\nName=New Handler\nExec=/usr/bin/true %f\nMimeType=text/plain;\n");
+
+        const QString desktopDefaults = slotConfig->filePath("hyprland-mimeapps.list");
+        const QString genericDefaults = slotConfig->filePath("mimeapps.list");
+        const QByteArray originalDesktopDefaults =
+            "[Default Applications]\ntext/plain=old-handler.desktop;\n\n[Added Associations]\ntext/plain=old-handler.desktop;\n";
+        const QByteArray originalGenericDefaults =
+            "[Default Applications]\ntext/plain=old-handler.desktop;\n";
+        write(desktopDefaults, originalDesktopDefaults);
+        write(genericDefaults, originalGenericDefaults);
+        const QString note = home.filePath("note.txt");
+        write(note, "hello\n");
+
+        QCOMPARE(FileOps::defaultAppFor(note), QString("old-handler.desktop"));
+        FileOps ops;
+        QSignalSpy failed(&ops, &FileOps::failed);
+        ops.setDefaultApp(note, "new-handler.desktop");
+        QCOMPARE(failed.count(), 0);
+        const QByteArray savedDesktopDefaults = contents(desktopDefaults);
+        QVERIFY(savedDesktopDefaults.contains("text/plain=new-handler.desktop;"));
+        QCOMPARE(contents(genericDefaults), originalGenericDefaults);
+        QCOMPARE(FileOps::defaultAppFor(note), QString("new-handler.desktop"));
+
+        // Force a short write after QSaveFile has opened its temporary file.
+        // The selected app and all association keys must remain usable.
+        struct rlimit previousLimit {};
+        QVERIFY(getrlimit(RLIMIT_FSIZE, &previousLimit) == 0);
+        struct sigaction previousAction {};
+        QVERIFY(sigaction(SIGXFSZ, nullptr, &previousAction) == 0);
+        struct sigaction ignoredAction {};
+        ignoredAction.sa_handler = SIG_IGN;
+        sigemptyset(&ignoredAction.sa_mask);
+        QVERIFY(sigaction(SIGXFSZ, &ignoredAction, nullptr) == 0);
+        const auto restoreSignal = qScopeGuard([&] { sigaction(SIGXFSZ, &previousAction, nullptr); });
+        struct rlimit shortLimit = previousLimit;
+        shortLimit.rlim_cur = 1;
+        QVERIFY(setrlimit(RLIMIT_FSIZE, &shortLimit) == 0);
+        const auto restoreLimit = qScopeGuard([&] { setrlimit(RLIMIT_FSIZE, &previousLimit); });
+        ops.setDefaultApp(note, "old-handler.desktop");
+        QCOMPARE(failed.count(), 1);
+        QCOMPARE(contents(desktopDefaults), savedDesktopDefaults);
+        QCOMPARE(FileOps::defaultAppFor(note), QString("new-handler.desktop"));
     }
 
     void fileOpsMakesFilesExecutable()
