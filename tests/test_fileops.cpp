@@ -952,6 +952,8 @@ private slots:
                     "Name=Specific Type\nExec=/usr/bin/true %f\nMimeType=text/x-python;\n");
             desktop(dataHome, "org.example.Reader.desktop",
                     "Name=Reader\nExec=" + launcher + " \"two words\" %f\nDBusActivatable=true\nMimeType=text/plain;\n");
+            desktop(dataHome, "replacement.desktop",
+                    "Name=Replacement\nExec=/usr/bin/true %f\nMimeType=text/plain;\n");
             desktop(dataHome, "cached.desktop",
                     "Name=Cached Original\nExec=/usr/bin/true %f\nMimeType=application/x-cache-test;\n");
             write(config + "/mimeapps.list",
@@ -1028,8 +1030,13 @@ private slots:
         QVERIFY(serviceBus.registerService("org.example.Reader"));
         QVERIFY(serviceBus.registerObject("/org/example/Reader", &slowApp, QDBusConnection::ExportAllSlots));
         const auto disconnectService = qScopeGuard([&] { QDBusConnection::disconnectFromBus(serviceConnection); });
+        QTimer::singleShot(100, &ops, [&] {
+            ops.setDefaultApp(note, "replacement.desktop");
+            ops.appsFor(note);
+        });
         const QString timeout = ops.openInDefaultApp(note);
         QVERIFY(timeout.contains(QString("the app did not respond")));
+        QCOMPARE(FileOps::defaultAppFor(note), QString("replacement.desktop"));
         QCOMPARE(slowApp.openCount, 1);
         QTRY_VERIFY_WITH_TIMEOUT(slowApp.completed, 3000);
         QVERIFY(!QFileInfo::exists(argsFile));

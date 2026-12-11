@@ -3145,7 +3145,9 @@ static QString launchDesktopApp(const QString &path, const QString &appId, const
     loadDesktopEntries(cache);
     if (!cache.desktopEntries.contains(appId))
         return missing;
-    const DesktopEntry &entry = cache.desktopEntries[appId];
+    // The D-Bus wait runs a nested event loop. Another pane can change a MIME
+    // default and reload this cache while we wait, so keep our own copy.
+    const DesktopEntry entry = cache.desktopEntries.value(appId);
     if (entry.dbusActivatable && QDBusConnection::sessionBus().isConnected()) {
         const QString service = appId.endsWith(QStringLiteral(".desktop")) ? appId.chopped(8) : appId;
         QString objectPath = service;
