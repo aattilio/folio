@@ -1,6 +1,12 @@
 #include "test_helpers.h"
 
 #include <QDragLeaveEvent>
+#include <QDBusConnection>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QEventLoop>
+#include <QFileInfo>
+#include <QTimer>
 #include <QWindow>
 
 #include <QClipboard>
@@ -20,6 +26,28 @@
 #include <thread>
 
 #include "filemanager1.h"
+
+class DelayedDesktopApplication : public QObject, protected QDBusContext {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.freedesktop.Application")
+
+public:
+    bool completed = false;
+    int openCount = 0;
+
+public slots:
+    void Open(const QStringList &, const QVariantMap &)
+    {
+        ++openCount;
+        const QDBusMessage request = message();
+        const QDBusConnection bus = connection();
+        setDelayedReply(true);
+        QTimer::singleShot(1500, this, [this, bus, request] {
+            completed = true;
+            bus.send(request.createReply());
+        });
+    }
+};
 
 // Runs the event loop as Folio's runs once its last window has closed: it
 // ends as soon as nothing holds the application, or fails after ten seconds.
@@ -992,6 +1020,19 @@ private slots:
         QCOMPARE(recorded.size(), 2);
         QCOMPARE(recorded.constFirst(), QString("two words"));
         QCOMPARE(recorded.constLast(), note);
+
+        QVERIFY(QFile::remove(argsFile));
+        DelayedDesktopApplication slowApp;
+        const QString serviceConnection = QStringLiteral("folio-test-slow-app");
+        QDBusConnection serviceBus = QDBusConnection::connectToBus(QDBusConnection::SessionBus, serviceConnection);
+        QVERIFY(serviceBus.registerService("org.example.Reader"));
+        QVERIFY(serviceBus.registerObject("/org/example/Reader", &slowApp, QDBusConnection::ExportAllSlots));
+        const auto disconnectService = qScopeGuard([&] { QDBusConnection::disconnectFromBus(serviceConnection); });
+        const QString timeout = ops.openInDefaultApp(note);
+        QVERIFY(timeout.contains(QString("the app did not respond")));
+        QCOMPARE(slowApp.openCount, 1);
+        QTRY_VERIFY_WITH_TIMEOUT(slowApp.completed, 3000);
+        QVERIFY(!QFileInfo::exists(argsFile));
     }
 
     void fileOpsChangesDesktopDefaultAtomically()

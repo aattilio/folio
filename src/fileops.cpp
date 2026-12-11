@@ -7,8 +7,10 @@
 #include <QClipboard>
 #include <QDBusConnection>
 #include <QDBusMessage>
+#include <QDBusPendingCallWatcher>
 #include <QDir>
 #include <QDirIterator>
+#include <QEventLoop>
 #include <QEventLoopLocker>
 #include <QFile>
 #include <QFileInfo>
@@ -3125,6 +3127,17 @@ static QStringList desktopArguments(const DesktopEntry &entry, const QString &pa
     return args;
 }
 
+static bool dbusFailureMeansAppUnavailable(const QString &errorName) {
+    static const QSet<QString> unavailable{
+        QStringLiteral("org.freedesktop.DBus.Error.NameHasNoOwner"),
+        QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown"),
+        QStringLiteral("org.freedesktop.DBus.Error.UnknownInterface"),
+        QStringLiteral("org.freedesktop.DBus.Error.UnknownMethod"),
+        QStringLiteral("org.freedesktop.DBus.Error.UnknownObject"),
+    };
+    return unavailable.contains(errorName);
+}
+
 // Launches desktop app `appId` with `path`; returns empty on success (or
 // `missing` if `appId` isn't found), or a sentence saying why launch failed.
 static QString launchDesktopApp(const QString &path, const QString &appId, const QString &missing = {}) {
@@ -3143,11 +3156,27 @@ static QString launchDesktopApp(const QString &path, const QString &appId, const
             service, objectPath, QStringLiteral("org.freedesktop.Application"),
             QStringLiteral("Open"));
         message << QStringList{QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded)} << QVariantMap{};
-        const QDBusMessage reply = QDBusConnection::sessionBus().call(message, QDBus::Block, 1000);
+        QDBusConnection bus = QDBusConnection::sessionBus();
+        QDBusPendingCallWatcher watcher(bus.asyncCall(message, 5000));
+        QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        QObject::connect(&watcher, &QDBusPendingCallWatcher::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        timeout.start(1000);
+        if (!watcher.isFinished())
+            loop.exec();
+        if (!watcher.isFinished())
+            return FileOps::tr("Couldn't open %1 with %2: %3")
+                .arg(QFileInfo(path).fileName(), entry.name, FileOps::tr("the app did not respond"));
+        const QDBusMessage reply = watcher.reply();
         if (reply.type() == QDBusMessage::ReplyMessage) {
             FolderModel::recordRecentAsync(path);
             return {};
         }
+        if (!dbusFailureMeansAppUnavailable(reply.errorName()))
+            return FileOps::tr("Couldn't open %1 with %2: %3")
+                .arg(QFileInfo(path).fileName(), entry.name, reply.errorMessage());
     }
     QString program;
     QStringList args = desktopArguments(entry, path, &program);
