@@ -10,7 +10,9 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoopLocker>
+#include <QFile>
 #include <QFileInfo>
+#include <QFileSystemWatcher>
 #include <QFutureWatcher>
 #include <QGuiApplication>
 #include <QLocale>
@@ -2739,8 +2741,8 @@ struct DesktopEntry {
 
 // App metadata comes from XDG desktop entries and mimeapps.list. These lookups
 // run on the UI thread when a selection changes in Columns view, so cache them
-// by the mtimes of the config/applications locations and a local epoch bumped
-// by setDefaultApp().
+// by the config locations and a local epoch bumped by association writes or
+// changes reported by the desktop-entry watcher.
 struct AppCache {
     QByteArray stamp;
     QString editorName;
@@ -2755,6 +2757,23 @@ struct AppCache {
 };
 
 static quint64 s_appCacheEpoch = 0;
+
+static QFileSystemWatcher *desktopEntryWatcher() {
+    static auto *watcher = new QFileSystemWatcher(qApp);
+    static bool connected = false;
+    if (!connected) {
+        connected = true;
+        QObject::connect(watcher, &QFileSystemWatcher::fileChanged, watcher, [](const QString &path) {
+            ++s_appCacheEpoch;
+            if (QFileInfo::exists(path))
+                desktopEntryWatcher()->addPath(path);
+        });
+        QObject::connect(watcher, &QFileSystemWatcher::directoryChanged, watcher, [](const QString &) {
+            ++s_appCacheEpoch;
+        });
+    }
+    return watcher;
+}
 
 static void appendStatStamp(QByteArray &out, const QString &path) {
     struct stat st{};
@@ -2850,6 +2869,29 @@ static QString desktopName(const QString &path) {
     return name.isEmpty() ? settings.value(QStringLiteral("Name")).toString() : name;
 }
 
+static QString desktopEntryRawValue(const QString &path, const QString &key) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    bool inDesktopEntry = false;
+    while (!file.atEnd()) {
+        QByteArray bytes = file.readLine();
+        if (bytes.startsWith("\xEF\xBB\xBF"))
+            bytes.remove(0, 3);
+        const QString line = QString::fromUtf8(bytes).trimmed();
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            inDesktopEntry = line == QLatin1String("[Desktop Entry]");
+            continue;
+        }
+        if (!inDesktopEntry || line.startsWith(QLatin1Char('#')))
+            continue;
+        const qsizetype equals = line.indexOf(QLatin1Char('='));
+        if (equals > 0 && line.first(equals) == key)
+            return line.mid(equals + 1);
+    }
+    return {};
+}
+
 static QStringList semicolonList(const QString &value) {
     return value.split(QLatin1Char(';'), Qt::SkipEmptyParts);
 }
@@ -2862,7 +2904,7 @@ static DesktopEntry readDesktopEntry(const QString &id, const QString &path) {
     entry.path = path;
     entry.name = desktopName(path);
     entry.type = settings.value(QStringLiteral("Type")).toString();
-    entry.exec = settings.value(QStringLiteral("Exec")).toString();
+    entry.exec = desktopEntryRawValue(path, QStringLiteral("Exec"));
     entry.executable = QProcess::splitCommand(entry.exec).value(0);
     entry.tryExecutable = settings.value(QStringLiteral("TryExec")).toString();
     entry.icon = settings.value(QStringLiteral("Icon")).toString();
@@ -2883,12 +2925,29 @@ static void loadDesktopEntries(AppCache &cache) {
     if (cache.desktopEntriesLoaded)
         return;
     cache.desktopEntriesLoaded = true;
+    QFileSystemWatcher *watcher = desktopEntryWatcher();
+    const QStringList previousFiles = watcher->files();
+    const QStringList previousDirectories = watcher->directories();
+    if (!previousFiles.isEmpty())
+        watcher->removePaths(previousFiles);
+    if (!previousDirectories.isEmpty())
+        watcher->removePaths(previousDirectories);
     for (const QString &data : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation)) {
         const QString root = data + "/applications";
+        if (QFileInfo(root).isDir())
+            watcher->addPath(root);
+        QDirIterator dirs(root, QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (dirs.hasNext()) {
+            const QString directory = dirs.next();
+            watcher->addPath(directory);
+        }
         QStringList files;
         QDirIterator it(root, {QStringLiteral("*.desktop")}, QDir::Files, QDirIterator::Subdirectories);
-        while (it.hasNext())
-            files << it.next();
+        while (it.hasNext()) {
+            const QString path = it.next();
+            files << path;
+            watcher->addPath(path);
+        }
         std::sort(files.begin(), files.end());
         for (const QString &path : files) {
             QString id = QDir(root).relativeFilePath(path);
@@ -2963,8 +3022,8 @@ static QString defaultDesktopApp(const QString &mime) {
     AppCache &cache = appCache();
     loadDesktopEntries(cache);
     const QStringList parents = mimeParents(mime);
-    for (const QString &path : mimeAppsFiles()) {
-        for (const QString &type : parents) {
+    for (const QString &type : parents) {
+        for (const QString &path : mimeAppsFiles()) {
             QSettings settings(path, QSettings::IniFormat);
             settings.beginGroup(QStringLiteral("Default Applications"));
             for (const QString &id : semicolonList(settings.value(type).toString()))
@@ -3084,9 +3143,11 @@ static QString launchDesktopApp(const QString &path, const QString &appId, const
             service, objectPath, QStringLiteral("org.freedesktop.Application"),
             QStringLiteral("Open"));
         message << QStringList{QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded)} << QVariantMap{};
-        QDBusConnection::sessionBus().call(message, QDBus::NoBlock);
-        FolderModel::recordRecentAsync(path);
-        return {};
+        const QDBusMessage reply = QDBusConnection::sessionBus().call(message, QDBus::Block, 1000);
+        if (reply.type() == QDBusMessage::ReplyMessage) {
+            FolderModel::recordRecentAsync(path);
+            return {};
+        }
     }
     QString program;
     QStringList args = desktopArguments(entry, path, &program);
