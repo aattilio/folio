@@ -2460,8 +2460,9 @@ private slots:
                           "    width: 1003; height: 600; visible: true\n"
                           "    Item { anchors.fill: parent\n"
                           "        LayoutMirroring.enabled: mirrored; LayoutMirroring.childrenInherit: true\n"
-                          "        FolderGrid { id: grid; objectName: \"grid\"; anchors.fill: parent } }\n"
+                          "        Loader { id: gridLoader; anchors.fill: parent; sourceComponent: Component { FolderGrid { objectName: \"grid\"; anchors.fill: parent } } } }\n"
                           "    function misplaced() {\n"
+                          "        const grid = gridLoader.item\n"
                           "        grid.forceLayout()\n"
                           "        const band = Array.from(grid.children).concat(Array.from(grid.contentItem.children))\n"
                           "                          .find(child => child.rectOf !== undefined)\n"
@@ -2491,9 +2492,13 @@ private slots:
             auto *grid = window->findChild<QObject *>("grid");
             QVERIFY(grid);
             QVERIFY(grid->setProperty("zoom", 1.25));
-            window.reset();
+            auto *loader = window->findChild<QObject *>("gridLoader");
+            QVERIFY(loader);
+            QVERIFY(loader->setProperty("active", false));
+            QVERIFY(!window->findChild<QObject *>("grid"));
             QTest::qWait(10);
         }
+        window.reset();
         for (const QString &warning : warnings)
             QVERIFY2(!warning.contains("currentIndex"), qPrintable(warning));
     }
