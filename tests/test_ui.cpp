@@ -2495,7 +2495,7 @@ private slots:
             auto *loader = window->findChild<QObject *>("gridLoader");
             QVERIFY(loader);
             QVERIFY(loader->setProperty("active", false));
-            QVERIFY(!window->findChild<QObject *>("grid"));
+            QTRY_VERIFY(!loader->property("item").value<QObject *>());
             QTest::qWait(10);
         }
         for (const QString &warning : warnings)
