@@ -2460,7 +2460,7 @@ private slots:
                           "    width: 1003; height: 600; visible: true\n"
                           "    Item { anchors.fill: parent\n"
                           "        LayoutMirroring.enabled: mirrored; LayoutMirroring.childrenInherit: true\n"
-                          "        FolderGrid { id: grid; anchors.fill: parent } }\n"
+                          "        FolderGrid { id: grid; objectName: \"grid\"; anchors.fill: parent } }\n"
                           "    function misplaced() {\n"
                           "        grid.forceLayout()\n"
                           "        const band = Array.from(grid.children).concat(Array.from(grid.contentItem.children))\n"
@@ -2485,6 +2485,14 @@ private slots:
                 return result.toString();
             };
             QTRY_COMPARE(misplaced(), QString("7"));
+
+            // Queue a zoom update, then destroy its view before the event
+            // loop can run the deferred callback.
+            auto *grid = window->findChild<QObject *>("grid");
+            QVERIFY(grid);
+            QVERIFY(grid->setProperty("zoom", 1.25));
+            window.reset();
+            QTest::qWait(10);
         }
         for (const QString &warning : warnings)
             QVERIFY2(!warning.contains("currentIndex"), qPrintable(warning));
