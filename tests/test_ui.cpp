@@ -2442,6 +2442,11 @@ private slots:
         Theme theme(home.filePath("theme"));
         FileOps fileOps;
         QQmlEngine engine;
+        QStringList warnings;
+        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errors) {
+            for (const QQmlError &error : errors)
+                warnings << error.toString();
+        });
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
@@ -2481,6 +2486,8 @@ private slots:
             };
             QTRY_COMPARE(misplaced(), QString("7"));
         }
+        for (const QString &warning : warnings)
+            QVERIFY2(!warning.contains("currentIndex"), qPrintable(warning));
     }
 
     void gridBandStartsBetweenTiles()
