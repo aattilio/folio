@@ -2460,7 +2460,7 @@ private slots:
                           "    width: 1003; height: 600; visible: true\n"
                           "    Item { anchors.fill: parent\n"
                           "        LayoutMirroring.enabled: mirrored; LayoutMirroring.childrenInherit: true\n"
-                          "        Loader { id: gridLoader; anchors.fill: parent; sourceComponent: Component { FolderGrid { objectName: \"grid\"; anchors.fill: parent } } } }\n"
+                          "        Loader { id: gridLoader; objectName: \"gridLoader\"; anchors.fill: parent; sourceComponent: Component { FolderGrid { objectName: \"grid\"; anchors.fill: parent } } } }\n"
                           "    function misplaced() {\n"
                           "        const grid = gridLoader.item\n"
                           "        grid.forceLayout()\n"
