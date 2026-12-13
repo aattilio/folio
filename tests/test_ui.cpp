@@ -2498,7 +2498,6 @@ private slots:
             QVERIFY(!window->findChild<QObject *>("grid"));
             QTest::qWait(10);
         }
-        window.reset();
         for (const QString &warning : warnings)
             QVERIFY2(!warning.contains("currentIndex"), qPrintable(warning));
     }
