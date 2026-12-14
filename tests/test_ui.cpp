@@ -6982,10 +6982,12 @@ private slots:
         QCOMPARE(frame->width(), 82.0);
         QCOMPARE(frame->height(), 82.0);
 
-        // Selecting the plugin tile clears cursor and hides the frame.
+        // A selected plugin tile keeps a stronger accent frame after the cursor clears.
         host.root->setProperty("tileCurrent", true);
         host.root->setProperty("tileCursor", false);
-        QVERIFY(!frame->isVisible());
+        QVERIFY(frame->isVisible());
+        QCOMPARE(frame->property("border").value<QObject *>()->property("width").toReal(), 2.0);
+        QVERIFY(frame->property("color").value<QColor>().alpha() > 0);
         QVERIFY2(host.warnings.isEmpty(), qPrintable(host.warnings.join("\n")));
     }
 
