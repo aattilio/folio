@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QMimeData>
 #include <QPainter>
+#include <QRegularExpression>
 #include <QQmlPropertyMap>
 #include <QSignalSpy>
 
@@ -5101,6 +5102,7 @@ private slots:
 
     void columnsRevealEndUnderClampedContentWidth()
     {
+        QTest::failOnWarning(QRegularExpression("Property 'reveal' of object FolderColumns.*is not a function"));
         QFETCH(bool, mirrored);
         QTemporaryDir home;
         QVERIFY(home.isValid());
