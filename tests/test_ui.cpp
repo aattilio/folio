@@ -2442,11 +2442,6 @@ private slots:
         Theme theme(home.filePath("theme"));
         FileOps fileOps;
         QQmlEngine engine;
-        QStringList warnings;
-        QObject::connect(&engine, &QQmlEngine::warnings, [&](const QList<QQmlError> &errors) {
-            for (const QQmlError &error : errors)
-                warnings << error.toString();
-        });
         engine.rootContext()->setContextProperty("backend", &backend);
         engine.rootContext()->setContextProperty("theme", &theme);
         engine.rootContext()->setContextProperty("fileOps", &fileOps);
@@ -2460,7 +2455,8 @@ private slots:
                           "    width: 1003; height: 600; visible: true\n"
                           "    Item { anchors.fill: parent\n"
                           "        LayoutMirroring.enabled: mirrored; LayoutMirroring.childrenInherit: true\n"
-                          "        Loader { id: gridLoader; objectName: \"gridLoader\"; anchors.fill: parent; sourceComponent: Component { FolderGrid { objectName: \"grid\"; anchors.fill: parent } } } }\n"
+                          "        Loader { id: gridLoader; objectName: \"gridLoader\"; anchors.fill: parent; sourceComponent: FolderGrid {} }\n"
+                          "    }\n"
                           "    function misplaced() {\n"
                           "        const grid = gridLoader.item\n"
                           "        grid.forceLayout()\n"
@@ -2489,17 +2485,19 @@ private slots:
 
             // Queue a zoom update, then destroy its view before the event
             // loop can run the deferred callback.
-            auto *grid = window->findChild<QObject *>("grid");
-            QVERIFY(grid);
-            QVERIFY(grid->setProperty("zoom", 1.25));
             auto *loader = window->findChild<QObject *>("gridLoader");
             QVERIFY(loader);
+            QPointer<QObject> grid(loader->property("item").value<QObject *>());
+            QVERIFY(grid);
+            QTest::failOnWarning(QRegularExpression("FolderGrid\\.qml.*(?:ReferenceError|TypeError)"));
+            const double oldZoom = grid->property("tileZoom").toDouble();
+            QVERIFY(grid->setProperty("zoom", 1.25));
+            QVERIFY(grid->property("tileZoom").toDouble() > oldZoom);
             QVERIFY(loader->setProperty("active", false));
-            QTRY_VERIFY(!loader->property("item").value<QObject *>());
-            QTest::qWait(10);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            QVERIFY(grid.isNull());
+            QCoreApplication::processEvents();
         }
-        for (const QString &warning : warnings)
-            QVERIFY2(!warning.contains("currentIndex"), qPrintable(warning));
     }
 
     void gridBandStartsBetweenTiles()
