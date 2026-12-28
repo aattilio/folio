@@ -1,3 +1,7 @@
+---
+name: folio
+description: Headless CLI for the Folio file manager (list, info, thumbnail, trash, restore) for coding agents.
+---
 # Folio agent skill
 
 Folio is Omarchy's file manager: one window, keyboard-first, following the theme and language. It lists folders when you open them, makes thumbnails on demand, and never crawls your home folder in the background.

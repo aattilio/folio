@@ -70,6 +70,7 @@ struct Command {
     }
     void json() { parser.addOption({"json", "Print the result as JSON"}); }
     QString argument(int index) const { return parser.positionalArguments().value(index); }
+    QStringList targets() const { return parser.positionalArguments().mid(1); }
 };
 
 int listCmd(const QStringList &arguments) {
@@ -81,9 +82,12 @@ int listCmd(const QStringList &arguments) {
     const QString path = command.argument(1);
     if (path.isEmpty())
         return fail("Name a folder.");
+    QString sort = command.parser.value("sort");
+    if (sort == "newest")
+        sort = "modified";
     QString error;
     const auto entries = FolderModel::list(path, command.parser.isSet("hidden"),
-                                           command.parser.value("sort"), &error);
+                                           sort, &error);
     if (!error.isEmpty())
         return fail(path + ": " + error);
     const bool json = command.parser.isSet("json");
@@ -157,8 +161,9 @@ int thumbnailCmd(const QStringList &arguments) {
 
 int trashCmd(const QStringList &arguments) {
     Command command("trash", "Move files to the trash.");
+    command.json();
     command.parser.process(arguments);
-    const QStringList paths = command.parser.positionalArguments();
+    const QStringList paths = command.targets();
     if (paths.isEmpty())
         return fail("Name files or folders to trash.");
     int errors = 0;
@@ -174,8 +179,9 @@ int trashCmd(const QStringList &arguments) {
 
 int restoreCmd(const QStringList &arguments) {
     Command command("restore", "Restore trashed files to where they came from.");
+    command.json();
     command.parser.process(arguments);
-    const QStringList paths = command.parser.positionalArguments();
+    const QStringList paths = command.targets();
     if (paths.isEmpty())
         return fail("Name trashed files or folders to restore.");
     FileOps::Job job;

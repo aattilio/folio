@@ -78,6 +78,7 @@ static bool isQtPass2Valued(const char *name) {
 struct PreQtArgs {
     int helpExit = -1;
     bool chooser = false;
+    bool cliCommand = false;
     std::vector<char *> chooserArgv;
 };
 
@@ -135,10 +136,13 @@ static PreQtArgs parsePreQtArgs(int argc, char *argv[]) {
             hasSubcommand = true;
             isPreview = qstrcmp(pass2[i], "preview") == 0;
             result.chooser = qstrcmp(pass2[i], "chooser") == 0;
+            result.cliCommand = isCliCommand(QString::fromLocal8Bit(pass2[i]));
             if (isPreview || result.chooser)
                 continue;
         }
         if (qstrcmp(pass2[i], "-h") == 0 || qstrcmp(pass2[i], "--help") == 0) {
+            if (result.cliCommand)
+                continue;
             isPreview ? printPreviewUsage(stdout) : printUsage(stdout);
             result.helpExit = 0;
             return result;
