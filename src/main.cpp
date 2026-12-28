@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "chooser.h"
+#include "cli.h"
 #include "dragpicture.h"
 #include "filemanager1.h"
 #include "foldermodel.h"
@@ -313,6 +314,18 @@ int main(int argc, char *argv[]) {
         preQt.chooserArgv.push_back(nullptr);
         appArgv = preQt.chooserArgv.data();
     }
+
+    // Headless commands need no display and no windows: list, info, thumbnail,
+    // trash, restore, skill. Run them before the GUI starts.
+    {
+        QStringList preAppArgs;
+        preAppArgs << QString::fromLocal8Bit(argv[0]);
+        for (int i = 1; i < argc; ++i)
+            preAppArgs << QString::fromLocal8Bit(argv[i]);
+        if (preAppArgs.size() > 1 && isCliCommand(preAppArgs.value(1)))
+            return runCli(preAppArgs);
+    }
+
     QGuiApplication app(appArgc, appArgv);
 
     // Inspect arguments after QGuiApplication has stripped Qt's own flags
